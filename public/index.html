@@ -1,0 +1,104 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Fanly</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:#1d0f2b;color:#fff6ea;font:16px system-ui,sans-serif;height:100dvh;display:flex;flex-direction:column;max-width:460px;margin:auto}
+h1{color:#ffb52e;padding:10px 14px}h2{margin:8px 0}
+main{flex:1;overflow:auto;padding:0 14px}main.feed{scroll-snap-type:y mandatory}
+nav{display:flex;justify-content:space-around;padding:8px}
+button,input,textarea{font:inherit;border-radius:12px;border:0;padding:9px 12px}
+button{background:#3a2451;color:#fff6ea;cursor:pointer}button.on,button.go{background:#ffb52e;color:#1d0f2b;font-weight:700}
+input,textarea{width:100%;margin:5px 0;background:#fff6ea;color:#1d0f2b}
+.clip{height:100%;scroll-snap-align:start;display:flex;flex-direction:column;gap:6px;padding-bottom:8px}
+video{flex:1;min-height:0;width:100%;background:#000;border-radius:16px}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.card{background:#2b1840;border-radius:14px;padding:12px;margin:8px 0}
+.stats{display:grid;grid-template-columns:1fr 1fr;gap:8px}.stats b{display:block;font-size:30px;color:#ffb52e}
+#msg{color:#ff8c98;padding:0 14px;min-height:1.2em}
+</style></head><body><h1>Fanly</h1><p id="msg" role="status"></p><main></main><nav></nav>
+<script>
+const main = document.querySelector('main'), nav = document.querySelector('nav'), msg = document.getElementById('msg');
+let state, page = 'For you', watch;
+const watched = new Set(JSON.parse(localStorage.getItem('fanly_watched') || '[]'));
+const rememberWatch = id => { watched.add(id); try { localStorage.setItem('fanly_watched', JSON.stringify([...watched].slice(-200))); } catch {} };
+function el(tag, props = {}, ...kids) { const x = Object.assign(document.createElement(tag), props); x.append(...kids); return x; }
+const btn = (text, onclick, cls = '') => el('button', { textContent: text, onclick, className: cls, type: 'button' });
+async function api(p, body, raw) {
+  const r = await fetch('/api/' + p, body === undefined ? {} : { method: 'POST', body: raw ? body : JSON.stringify(body), headers: raw ? { 'Content-Type': body.type } : {} });
+  const d = await r.json();
+  if (!r.ok) { if (r.status === 401) authGate(d.error); msg.textContent = d.error; throw new Error(d.error); }
+  return d;
+}
+async function refresh() { state = await api('state'); draw(); }
+const act = async (p, body = {}) => { await api(p, body); await refresh(); };
+function authGate(reason) {
+  watch?.disconnect(); nav.textContent = ''; main.textContent = ''; main.className = '';
+  const user = el('input', { placeholder: 'Username', autocomplete: 'username' });
+  const pass = el('input', { placeholder: 'Password (8+ characters)', type: 'password', autocomplete: 'current-password' });
+  const go = async p => { msg.textContent = ''; await api(p, { username: user.value, password: pass.value }); page = 'For you'; await refresh(); };
+  main.append(el('h2', { textContent: 'Join Fanly to keep watching' }), el('p', { textContent: reason || "You've watched 20 videos. Sign up to keep going, like, and follow creators." }),
+    user, pass, el('div', { className: 'row' }, btn('Sign up', () => go('signup'), 'go'), btn('Log in', () => go('login'))));
+}
+function draw() {
+  msg.textContent = ''; watch?.disconnect(); nav.textContent = ''; main.textContent = '';
+  const tabs = state?.guest ? ['For you'] : ['For you', 'Fanning', 'Studio', 'Dashboard', 'Profile'];
+  for (const n of tabs) nav.append(btn(n, () => { page = n; refresh(); }, n === page ? 'on' : ''));
+  if (state?.guest) nav.append(btn('Sign up', () => authGate('Create an account to post, like, follow creators, and keep watching.'), 'go'));
+  const feed = page === 'For you' || page === 'Fanning'; main.className = feed ? 'feed' : '';
+  const mine = state.videos.filter(v => v.mine);
+  if (feed) {
+    const list = state.videos.filter(v => page === 'For you' || v.fanned);
+    if (!list.length) main.append(el('p', { textContent: page === 'Fanning' ? 'Fan someone to see their videos here.' : 'No videos yet. Be the first to post.' }));
+    if (state.guest) main.append(el('p', { textContent: `Watching as guest. ${Math.max(0, 20 - watched.size)} free videos left before sign-up.`, style: 'padding:10px 0;color:#d7c7b6' }));
+    watch = new IntersectionObserver(es => es.forEach(e => {
+      const v = e.target;
+      if (!e.isIntersecting) return v.pause();
+      if (state.guest && watched.size >= 20 && !watched.has(v.dataset.id)) { v.pause(); return authGate(); }
+      rememberWatch(v.dataset.id);
+      v.play().catch(() => {});
+      if (!state.guest) api(`videos/${v.dataset.id}/view`, {}).catch(() => {});
+    }), { threshold: .6 });
+    for (const v of list) main.append(card(v));
+    if (state.guest && state.videos.length >= 20) main.append(el('div', { className: 'card', style: 'scroll-snap-align:start' }, el('h2', { textContent: "That's 20 videos" }), el('p', { textContent: 'Sign up to keep watching, like videos, and follow creators.' }), btn('Sign up to continue', () => authGate(), 'go')));
+  } else if (page === 'Studio') {
+    const title = el('input', { placeholder: 'Title', maxLength: 80 }), pick = el('input', { type: 'file', accept: 'video/mp4,video/webm,video/quicktime' });
+    main.append(el('h2', { textContent: 'Post a short' }), title, pick, btn('Post', async e => {
+      const f = pick.files[0]; if (!f) return msg.textContent = 'Choose a video first';
+      e.target.disabled = true;
+      try { await api('videos?title=' + encodeURIComponent(title.value || f.name), f, true); await refresh(); } finally { e.target.disabled = false; }
+    }, 'go'), el('h2', { textContent: 'Your videos' }));
+    for (const v of mine) {
+      const t = el('input', { value: v.title, maxLength: 80 });
+      let sure = false;
+      main.append(el('div', { className: 'card' }, t, el('div', { className: 'row' }, btn('Save title', () => act(`videos/${v.id}/rename`, { title: t.value })),
+        btn('Delete', e => { if (sure) return act(`videos/${v.id}/delete`); sure = true; e.target.textContent = 'Tap again to delete'; }))));
+    }
+  } else if (page === 'Dashboard') {
+    const sum = k => mine.reduce((n, v) => n + v[k], 0), stats = el('div', { className: 'stats' });
+    for (const [k, n] of [['Fans', state.me.fans], ['Views', sum('views')], ['Likes', sum('likes')], ['Videos', mine.length]])
+      stats.append(el('div', { className: 'card' }, el('b', { textContent: n }), k));
+    main.append(el('h2', { textContent: 'Dashboard' }), stats, el('h2', { textContent: 'Top videos' }));
+    for (const v of [...mine].sort((a, b) => b.views - a.views)) main.append(el('div', { className: 'card', textContent: `${v.title}: ${v.views} views, ${v.likes} likes` }));
+  } else {
+    const me = state.me, a = el('input', { value: me.avatar, ariaLabel: 'Avatar emoji' }), n = el('input', { value: me.name, maxLength: 30, ariaLabel: 'Display name' }), b = el('textarea', { value: me.bio, maxLength: 160, placeholder: 'Bio' });
+    main.append(el('h2', { textContent: '@' + me.username }), 'Avatar emoji', a, 'Display name', n, 'Bio', b, el('div', { className: 'row' },
+      btn('Save profile', () => act('profile', { avatar: a.value, name: n.value, bio: b.value }), 'go'), btn('Log out', async () => { await api('logout', {}); page = 'For you'; await refresh(); })));
+  }
+}
+function card(v) {
+  const video = el('video', { src: v.src, loop: true, muted: true, playsInline: true, controls: true }); video.dataset.id = v.id; watch.observe(video);
+  const fan = btn(v.fanned ? 'Fanning' : 'Become a fan', async () => {
+    if (state.guest) return authGate('Sign up to follow creators.');
+    await api('fan/' + v.by.username, {});
+    const on = !v.fanned;
+    for (const x of state.videos) if (x.by.username === v.by.username) x.fanned = on;
+    main.querySelectorAll(`[data-fan="${v.by.username}"]`).forEach(x => { x.textContent = on ? 'Fanning' : 'Become a fan'; x.className = on ? '' : 'go'; });
+  }, v.fanned ? '' : 'go');
+  fan.dataset.fan = v.by.username; fan.hidden = v.mine;
+  const like = btn('♥ ' + v.likes, async () => {
+    if (state.guest) return authGate('Sign up to like videos.');
+    await api(`videos/${v.id}/like`, {}); v.liked = !v.liked; v.likes += v.liked ? 1 : -1; like.textContent = '♥ ' + v.likes; like.className = v.liked ? 'on' : '';
+  }, v.liked ? 'on' : '');
+  return el('article', { className: 'clip' }, video, el('div', { className: 'row' }, el('b', { textContent: `${v.by.avatar} ${v.by.name}`, title: v.by.bio }), fan, like), el('p', { textContent: v.title }));
+}
+refresh().catch(e => { msg.textContent = e.message; });
+</script></body></html>
