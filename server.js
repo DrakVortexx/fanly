@@ -268,7 +268,7 @@ async function handleApi(req, res, url) {
 
   // auth
   if (method === 'POST' && p === '/api/signup') {
-    if (!rateLimit(rl, ip + ':signup', 10, 10 * 60 * 1000)) return err(res, 429, 'Too many signup attempts, try later');
+    if (!rateLimit(rl, ip + ':signup', 1, 7 * 24 * 60 * 60 * 1000)) return err(res, 429, 'You can only sign up once per week, try later');
     const b = await readJSON(req);
     const username = clean(b.username, 20).toLowerCase();
     const password = String(b.password || '');
@@ -283,7 +283,7 @@ async function handleApi(req, res, url) {
     return json(res, 201, { ok: true }, headers);
   }
   if (method === 'POST' && p === '/api/login') {
-    if (!rateLimit(rl, ip + ':login', 20, 10 * 60 * 1000)) return err(res, 429, 'Too many login attempts, try later');
+    if (!rateLimit(rl, ip + ':login', 1, 60 * 1000)) return err(res, 429, 'Too many login attempts, try again in a minute');
     const b = await readJSON(req);
     const username = clean(b.username, 20).toLowerCase();
     const password = String(b.password || '');
