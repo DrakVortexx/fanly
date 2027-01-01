@@ -1,104 +1,950 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Fanly</title>
-<style>
-*{box-sizing:border-box;margin:0;padding:0}
-body{background:#1d0f2b;color:#fff6ea;font:16px system-ui,sans-serif;height:100dvh;display:flex;flex-direction:column;max-width:460px;margin:auto}
-h1{color:#ffb52e;padding:10px 14px}h2{margin:8px 0}
-main{flex:1;overflow:auto;padding:0 14px}main.feed{scroll-snap-type:y mandatory}
-nav{display:flex;justify-content:space-around;padding:8px}
-button,input,textarea{font:inherit;border-radius:12px;border:0;padding:9px 12px}
-button{background:#3a2451;color:#fff6ea;cursor:pointer}button.on,button.go{background:#ffb52e;color:#1d0f2b;font-weight:700}
-input,textarea{width:100%;margin:5px 0;background:#fff6ea;color:#1d0f2b}
-.clip{height:100%;scroll-snap-align:start;display:flex;flex-direction:column;gap:6px;padding-bottom:8px}
-video{flex:1;min-height:0;width:100%;background:#000;border-radius:16px}
-.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
-.card{background:#2b1840;border-radius:14px;padding:12px;margin:8px 0}
-.stats{display:grid;grid-template-columns:1fr 1fr;gap:8px}.stats b{display:block;font-size:30px;color:#ffb52e}
-#msg{color:#ff8c98;padding:0 14px;min-height:1.2em}
-</style></head><body><h1>Fanly</h1><p id="msg" role="status"></p><main></main><nav></nav>
-<script>
-const main = document.querySelector('main'), nav = document.querySelector('nav'), msg = document.getElementById('msg');
-let state, page = 'For you', watch;
-const watched = new Set(JSON.parse(localStorage.getItem('fanly_watched') || '[]'));
-const rememberWatch = id => { watched.add(id); try { localStorage.setItem('fanly_watched', JSON.stringify([...watched].slice(-200))); } catch {} };
-function el(tag, props = {}, ...kids) { const x = Object.assign(document.createElement(tag), props); x.append(...kids); return x; }
-const btn = (text, onclick, cls = '') => el('button', { textContent: text, onclick, className: cls, type: 'button' });
-async function api(p, body, raw) {
-  const r = await fetch('/api/' + p, body === undefined ? {} : { method: 'POST', body: raw ? body : JSON.stringify(body), headers: raw ? { 'Content-Type': body.type } : {} });
-  const d = await r.json();
-  if (!r.ok) { if (r.status === 401) authGate(d.error); msg.textContent = d.error; throw new Error(d.error); }
-  return d;
-}
-async function refresh() { state = await api('state'); draw(); }
-const act = async (p, body = {}) => { await api(p, body); await refresh(); };
-function authGate(reason) {
-  watch?.disconnect(); nav.textContent = ''; main.textContent = ''; main.className = '';
-  const user = el('input', { placeholder: 'Username', autocomplete: 'username' });
-  const pass = el('input', { placeholder: 'Password (8+ characters)', type: 'password', autocomplete: 'current-password' });
-  const go = async p => { msg.textContent = ''; await api(p, { username: user.value, password: pass.value }); page = 'For you'; await refresh(); };
-  main.append(el('h2', { textContent: 'Join Fanly to keep watching' }), el('p', { textContent: reason || "You've watched 20 videos. Sign up to keep going, like, and follow creators." }),
-    user, pass, el('div', { className: 'row' }, btn('Sign up', () => go('signup'), 'go'), btn('Log in', () => go('login'))));
-}
-function draw() {
-  msg.textContent = ''; watch?.disconnect(); nav.textContent = ''; main.textContent = '';
-  const tabs = state?.guest ? ['For you'] : ['For you', 'Fanning', 'Studio', 'Dashboard', 'Profile'];
-  for (const n of tabs) nav.append(btn(n, () => { page = n; refresh(); }, n === page ? 'on' : ''));
-  if (state?.guest) nav.append(btn('Sign up', () => authGate('Create an account to post, like, follow creators, and keep watching.'), 'go'));
-  const feed = page === 'For you' || page === 'Fanning'; main.className = feed ? 'feed' : '';
-  const mine = state.videos.filter(v => v.mine);
-  if (feed) {
-    const list = state.videos.filter(v => page === 'For you' || v.fanned);
-    if (!list.length) main.append(el('p', { textContent: page === 'Fanning' ? 'Fan someone to see their videos here.' : 'No videos yet. Be the first to post.' }));
-    if (state.guest) main.append(el('p', { textContent: `Watching as guest. ${Math.max(0, 20 - watched.size)} free videos left before sign-up.`, style: 'padding:10px 0;color:#d7c7b6' }));
-    watch = new IntersectionObserver(es => es.forEach(e => {
-      const v = e.target;
-      if (!e.isIntersecting) return v.pause();
-      if (state.guest && watched.size >= 20 && !watched.has(v.dataset.id)) { v.pause(); return authGate(); }
-      rememberWatch(v.dataset.id);
-      v.play().catch(() => {});
-      if (!state.guest) api(`videos/${v.dataset.id}/view`, {}).catch(() => {});
-    }), { threshold: .6 });
-    for (const v of list) main.append(card(v));
-    if (state.guest && state.videos.length >= 20) main.append(el('div', { className: 'card', style: 'scroll-snap-align:start' }, el('h2', { textContent: "That's 20 videos" }), el('p', { textContent: 'Sign up to keep watching, like videos, and follow creators.' }), btn('Sign up to continue', () => authGate(), 'go')));
-  } else if (page === 'Studio') {
-    const title = el('input', { placeholder: 'Title', maxLength: 80 }), pick = el('input', { type: 'file', accept: 'video/mp4,video/webm,video/quicktime' });
-    main.append(el('h2', { textContent: 'Post a short' }), title, pick, btn('Post', async e => {
-      const f = pick.files[0]; if (!f) return msg.textContent = 'Choose a video first';
-      e.target.disabled = true;
-      try { await api('videos?title=' + encodeURIComponent(title.value || f.name), f, true); await refresh(); } finally { e.target.disabled = false; }
-    }, 'go'), el('h2', { textContent: 'Your videos' }));
-    for (const v of mine) {
-      const t = el('input', { value: v.title, maxLength: 80 });
-      let sure = false;
-      main.append(el('div', { className: 'card' }, t, el('div', { className: 'row' }, btn('Save title', () => act(`videos/${v.id}/rename`, { title: t.value })),
-        btn('Delete', e => { if (sure) return act(`videos/${v.id}/delete`); sure = true; e.target.textContent = 'Tap again to delete'; }))));
+﻿<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Fanly</title>
+  <meta name="description" content="Fanly - short videos. Find your people.">
+  <meta name="theme-color" content="#0a0a0c">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%23ffbf5f'/%3E%3Cstop offset='1' stop-color='%23ff4d7d'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect rx='8' width='32' height='32' fill='%230a0a0c'/%3E%3Cpath d='M11 9l11 7-11 7z' fill='url(%23g)'/%3E%3C/svg%3E">
+  <style>
+    :root{
+      --bg:#0a0a0c; --bg2:#141418; --bg3:#1b1b22; --panel:#16161b; --line:#2a2a32; --line2:#3a3a45;
+      --ink:#f6f5f7; --muted:#a7a6b2; --soft:#7e7d8a;
+      --grad:linear-gradient(120deg,#ffbf5f,#ff4d7d); --hot:#ff5a7a; --danger:#ff6b7d;
+      --radius:14px; color-scheme:dark;
     }
-  } else if (page === 'Dashboard') {
-    const sum = k => mine.reduce((n, v) => n + v[k], 0), stats = el('div', { className: 'stats' });
-    for (const [k, n] of [['Fans', state.me.fans], ['Views', sum('views')], ['Likes', sum('likes')], ['Videos', mine.length]])
-      stats.append(el('div', { className: 'card' }, el('b', { textContent: n }), k));
-    main.append(el('h2', { textContent: 'Dashboard' }), stats, el('h2', { textContent: 'Top videos' }));
-    for (const v of [...mine].sort((a, b) => b.views - a.views)) main.append(el('div', { className: 'card', textContent: `${v.title}: ${v.views} views, ${v.likes} likes` }));
-  } else {
-    const me = state.me, a = el('input', { value: me.avatar, ariaLabel: 'Avatar emoji' }), n = el('input', { value: me.name, maxLength: 30, ariaLabel: 'Display name' }), b = el('textarea', { value: me.bio, maxLength: 160, placeholder: 'Bio' });
-    main.append(el('h2', { textContent: '@' + me.username }), 'Avatar emoji', a, 'Display name', n, 'Bio', b, el('div', { className: 'row' },
-      btn('Save profile', () => act('profile', { avatar: a.value, name: n.value, bio: b.value }), 'go'), btn('Log out', async () => { await api('logout', {}); page = 'For you'; await refresh(); })));
+    *{box-sizing:border-box}
+    html,body{margin:0;padding:0;height:100%}
+    body{font:15px/1.45 ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;background:var(--bg);color:var(--ink);overflow:hidden}
+    a{color:inherit;text-decoration:none}
+    button,input,textarea{font:inherit;color:inherit}
+    button{cursor:pointer}
+    img,video{display:block}
+    .hidden{display:none !important}
+
+    .app{height:100dvh;display:grid;grid-template-columns:240px minmax(0,1fr);grid-template-rows:64px minmax(0,1fr)}
+    .topbar{
+      grid-column:1/-1;display:flex;align-items:center;gap:16px;padding:10px 18px;
+      background:rgba(10,10,12,.86);backdrop-filter:blur(16px);border-bottom:1px solid var(--line);z-index:50;
+    }
+    .brand{display:flex;align-items:center;gap:10px;font-weight:800;font-size:26px;letter-spacing:-1px;flex:0 0 auto}
+    .logo{width:34px;height:34px;border-radius:10px;background:var(--grad);display:grid;place-items:center;box-shadow:0 6px 18px rgba(255,90,122,.25)}
+    .logo svg{width:18px;height:18px;fill:#1a1216;margin-left:2px}
+    .brand em{font-style:normal;background:var(--grad);-webkit-background-clip:text;color:transparent}
+    .search{flex:1;max-width:560px;display:flex;align-items:center;margin:0 auto;min-width:0}
+    .search input{
+      width:100%;min-width:0;background:var(--bg2);border:1px solid var(--line2);border-right:0;color:var(--ink);
+      padding:11px 16px;border-radius:24px 0 0 24px;outline:none;
+    }
+    .search input:focus{border-color:#7a6270}
+    .search button{
+      background:var(--bg3);border:1px solid var(--line2);padding:10px 18px;border-radius:0 24px 24px 0;color:var(--muted);
+      display:grid;place-items:center;min-width:56px;
+    }
+    .search button:hover{background:#26262f;color:var(--ink)}
+    .top-actions{display:flex;align-items:center;gap:10px;margin-left:auto}
+    .btn{
+      display:inline-flex;align-items:center;gap:8px;padding:10px 16px;border-radius:22px;border:1px solid var(--line2);
+      background:var(--bg3);color:var(--ink);font-weight:700;white-space:nowrap;
+    }
+    .btn:hover{background:#26262f}
+    .btn.primary{background:var(--grad);color:#1a1216;border:0}
+    .btn.primary:hover{filter:brightness(1.05)}
+    .btn.ghost{background:transparent;border-color:transparent;color:var(--muted)}
+    .btn.ghost:hover{background:var(--bg3);color:var(--ink)}
+    .btn.sm{padding:8px 13px;font-size:13px}
+    .btn.danger{color:var(--danger);border-color:#4a2a31;background:transparent}
+    .avatar{width:36px;height:36px;border-radius:50%;background:#2a2733;border:1px solid var(--line2);display:grid;place-items:center;font-size:19px;overflow:hidden;flex:0 0 auto}
+    .avatar.md{width:42px;height:42px;font-size:20px}
+    .avatar.lg{width:72px;height:72px;font-size:34px}
+    .avatar.xl{width:96px;height:96px;font-size:44px;border:4px solid var(--bg);background:#2a2733}
+    .icon{width:20px;height:20px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:0 0 auto}
+
+    .sidebar{border-right:1px solid var(--line);padding:14px 10px;overflow:auto;min-height:0}
+    .nav-item{display:flex;align-items:center;gap:14px;padding:12px 14px;border-radius:12px;color:var(--muted);font-weight:600;margin-bottom:4px}
+    .nav-item:hover{background:var(--bg2);color:var(--ink)}
+    .nav-item.active{background:#241f27;color:var(--ink);font-weight:800}
+    .nav-item .icon{width:22px;height:22px}
+    .nav-sep{height:1px;background:var(--line);margin:12px 8px}
+    .side-note{padding:14px;color:var(--muted);font-size:13px;line-height:1.55}
+    .side-note .btn{margin-top:10px}
+
+    .main{min-width:0;min-height:0;overflow:auto;position:relative}
+    .main.feed-mode{overflow:hidden;display:flex;flex-direction:column}
+
+    .feed-wrap{flex:1;min-height:0;display:flex;flex-direction:column;align-items:center;padding:10px 16px 16px;gap:10px}
+    .feed-top{width:100%;max-width:520px;display:flex;align-items:center;justify-content:space-between;gap:12px}
+    .feed-title{font-size:18px;font-weight:800;letter-spacing:-.3px}
+    .feed-sub{color:var(--muted);font-size:13px}
+    .feed-scroller{
+      flex:1;min-height:0;width:100%;max-width:980px;overflow-y:auto;scroll-snap-type:y mandatory;
+      display:flex;flex-direction:column;align-items:center;gap:18px;padding:6px 0 10px;
+      scrollbar-width:none;
+    }
+    .feed-scroller::-webkit-scrollbar{display:none}
+
+    .short{scroll-snap-align:start;scroll-snap-stop:always;display:flex;align-items:flex-end;gap:16px;min-height:100%;padding:6px 0}
+    .player-shell{
+      position:relative;width:min(56vh, 460px);aspect-ratio:9/16;max-height:100%;background:#000;border-radius:22px;overflow:hidden;
+      box-shadow:0 18px 60px rgba(0,0,0,.45);border:1px solid #232328;
+    }
+    .player-shell video{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#000}
+    .play-hint{
+      position:absolute;inset:0;display:grid;place-items:center;pointer-events:none;opacity:0;transition:opacity .15s;
+    }
+    .play-hint.show{opacity:1}
+    .play-hint span{width:68px;height:68px;border-radius:50%;background:rgba(0,0,0,.45);display:grid;place-items:center;backdrop-filter:blur(6px)}
+    .play-hint svg{width:28px;height:28px;fill:#fff;margin-left:3px}
+    .short-overlay{
+      position:absolute;inset:auto 0 0 0;padding:80px 18px 20px;background:linear-gradient(transparent,rgba(0,0,0,.15) 25%,rgba(0,0,0,.72));
+      pointer-events:none;
+    }
+    .short-overlay > *{pointer-events:auto}
+    .short-owner{display:flex;align-items:center;gap:10px;margin-bottom:10px}
+    .short-owner-meta{min-width:0}
+    .short-owner-name{font-weight:800;font-size:15px;text-shadow:0 1px 8px rgba(0,0,0,.7)}
+    .short-owner-sub{font-size:12px;color:#e2dfe8;opacity:.9}
+    .short-cap{font-size:15px;line-height:1.45;text-shadow:0 1px 8px rgba(0,0,0,.8);word-wrap:break-word}
+    .short-cap .title{font-weight:700}
+    .short-cap .desc{color:#e8e6ee}
+    .short-actions{display:flex;flex-direction:column;gap:16px;align-items:center;padding-bottom:10px}
+    .act{display:flex;flex-direction:column;align-items:center;gap:6px;color:var(--ink);background:none;border:0;padding:0;min-width:58px}
+    .act-bubble{
+      width:52px;height:52px;border-radius:50%;background:#1f1f26;border:1px solid #33333d;display:grid;place-items:center;
+      transition:transform .12s, background .12s;
+    }
+    .act:hover .act-bubble{background:#2a2a33;transform:scale(1.04)}
+    .act.liked .act-bubble{background:#3a1824;border-color:#6a3045;color:#ff7b95}
+    .act.fanned .act-bubble{background:#2a2230;border-color:#7a5a40}
+    .act-label{font-size:12px;font-weight:700;color:#e6e4ea}
+    .act .icon{width:24px;height:24px}
+
+    .progress-rail{position:absolute;left:0;right:0;bottom:0;height:3px;background:rgba(255,255,255,.18)}
+    .progress-fill{height:100%;width:0;background:var(--grad)}
+    .mute-btn{
+      position:absolute;top:14px;right:14px;width:40px;height:40px;border-radius:50%;border:0;background:rgba(0,0,0,.45);
+      color:#fff;display:grid;place-items:center;backdrop-filter:blur(6px);
+    }
+    .mute-btn:hover{background:rgba(0,0,0,.65)}
+  </style>
+</head>
+<body>
+<div class="app" id="app">
+  <header class="topbar">
+    <a class="brand" href="#/" aria-label="Fanly home">
+      <div class="logo" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M8 5l11 7-11 7z"/></svg></div>
+      <span><em>Fan</em>ly</span>
+    </a>
+    <form class="search" id="searchForm" role="search">
+      <input id="searchInput" type="search" placeholder="Search" aria-label="Search" maxlength="80">
+      <button type="submit" aria-label="Search">
+        <svg class="icon" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M16.2 16.2 21 21"/></svg>
+      </button>
+    </form>
+    <div class="top-actions" id="topActions"></div>
+  </header>
+  <aside class="sidebar" id="sidebar"></aside>
+  <main class="main" id="main"></main>
+</div>
+<script>
+(() => {
+  'use strict';
+  const $ = (s, el=document) => el.querySelector(s);
+  const $$ = (s, el=document) => [...el.querySelectorAll(s)];
+  const main = $('#main');
+  const sidebar = $('#sidebar');
+  const topActions = $('#topActions');
+  const searchForm = $('#searchForm');
+  const searchInput = $('#searchInput');
+  const state = { me: null, route: parseHash(), muted: true };
+
+  function esc(s){ return String(s ?? '').replace(/[&<>"']/g, c=>({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c])); }
+  function fmtNum(n){ n = Number(n||0); if(n>=1e6) return (n/1e6).toFixed(n>=1e7?0:1)+'M'; if(n>=1e3) return (n/1e3).toFixed(n>=1e4?0:1)+'K'; return String(n); }
+  function timeAgo(ts){
+    const s = Math.floor((Date.now()-Number(ts||0))/1000);
+    if (s < 60) return 'now';
+    const m = Math.floor(s/60); if (m<60) return m+'m';
+    const h = Math.floor(m/60); if (h<24) return h+'h';
+    const d = Math.floor(h/24); if (d<7) return d+'d';
+    const w = Math.floor(d/7); if (w<5) return w+'w';
+    const mo = Math.floor(d/30); if (mo<12) return mo+'mo';
+    const y = Math.floor(d/365); return y+'y';
   }
-}
-function card(v) {
-  const video = el('video', { src: v.src, loop: true, muted: true, playsInline: true, controls: true }); video.dataset.id = v.id; watch.observe(video);
-  const fan = btn(v.fanned ? 'Fanning' : 'Become a fan', async () => {
-    if (state.guest) return authGate('Sign up to follow creators.');
-    await api('fan/' + v.by.username, {});
-    const on = !v.fanned;
-    for (const x of state.videos) if (x.by.username === v.by.username) x.fanned = on;
-    main.querySelectorAll(`[data-fan="${v.by.username}"]`).forEach(x => { x.textContent = on ? 'Fanning' : 'Become a fan'; x.className = on ? '' : 'go'; });
-  }, v.fanned ? '' : 'go');
-  fan.dataset.fan = v.by.username; fan.hidden = v.mine;
-  const like = btn('♥ ' + v.likes, async () => {
-    if (state.guest) return authGate('Sign up to like videos.');
-    await api(`videos/${v.id}/like`, {}); v.liked = !v.liked; v.likes += v.liked ? 1 : -1; like.textContent = '♥ ' + v.likes; like.className = v.liked ? 'on' : '';
-  }, v.liked ? 'on' : '');
-  return el('article', { className: 'clip' }, video, el('div', { className: 'row' }, el('b', { textContent: `${v.by.avatar} ${v.by.name}`, title: v.by.bio }), fan, like), el('p', { textContent: v.title }));
-}
-refresh().catch(e => { msg.textContent = e.message; });
-</script></body></html>
+  async function api(path, opts={}){
+    const res = await fetch(path, { headers: { ...(opts.body instanceof FormData ? {} : {'Content-Type':'application/json'}), ...(opts.headers||{}) }, credentials:'same-origin', ...opts });
+    const text = await res.text();
+    let data = null; try { data = text ? JSON.parse(text) : null; } catch { data = { error: text || 'Bad response' }; }
+    if (!res.ok) { const err = new Error((data && data.error) || res.statusText || 'Request failed'); err.status = res.status; err.data = data; throw err; }
+    return data;
+  }
+  function parseHash(){
+    const h = location.hash.replace(/^#/, '') || '/';
+    const [pathPart, qPart] = h.split('?');
+    return { path: pathPart || '/', params: new URLSearchParams(qPart || '') };
+  }
+  function nav(to){ location.hash = to; }
+  window.addEventListener('hashchange', () => { state.route = parseHash(); render(); });
+
+  searchForm.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const q = searchInput.value.trim();
+    nav(q ? `#/search?q=${encodeURIComponent(q)}` : '#/');
+  });
+
+  function toast(msg, type='info'){
+    let box = $('.toast');
+    if (!box) { box = document.createElement('div'); box.className = 'toast'; document.body.appendChild(box); }
+    box.textContent = msg; box.className = 'toast show ' + type;
+    clearTimeout(box._t); box._t = setTimeout(() => box.classList.remove('show'), 2400);
+  }
+  function avatarHtml(user, cls=''){
+    const a = esc((user && user.avatar) || '🙂');
+    const name = esc((user && user.name) || (user && user.username) || '?');
+    return `<div class="avatar ${cls}" title="${name}" aria-label="${name}">${a}</div>`;
+  }
+
+  function renderTopbar(){
+    const me = state.me;
+    topActions.innerHTML = me
+      ? `<a class="btn sm primary" href="#/upload"><svg class="icon" viewBox="0 0 24 24"><path d="M12 3v12"/><path d="M7 8l5-5 5 5"/><path d="M5 21h14"/></svg><span class="hide-mobile">Upload</span></a>
+         <a href="#/channel/${encodeURIComponent(me.username)}" aria-label="Your channel">${avatarHtml(me,'')}</a>`
+      : `<a class="btn primary sm" href="#/login">Log in</a>`;
+  }
+
+  function navItem(hash, icon, label, active){
+    return `<a class="nav-item ${active?'active':''}" href="${hash}"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true">${icon}</svg><span>${esc(label)}</span></a>`;
+  }
+  const icons = {
+    home:'<path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.8V21h14V9.8"/>',
+    feed:'<path d="M16 3v10"/><path d="M13 6l3-3 3 3"/><path d="M4 14h16M4 19h10"/>',
+    upload:'<path d="M12 3v12"/><path d="M7 8l5-5 5 5"/><path d="M5 21h14"/>',
+    mine:'<path d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8Z"/><path d="M4 21c0-4.4 3.6-7 8-7s8 2.6 8 7"/>',
+    settings:'<path d="M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8Z"/><path d="M3 12h2m14 0h2M12 3v2m0 14v2M5 5l1.5 1.5M17.5 17.5 19 19M19 5l-1.5 1.5M6.5 17.5 5 19"/>',
+    studio:'<rect x="3" y="4" width="18" height="14" rx="2"/><path d="m10 9 5 3-5 3z"/>'
+  };
+  function renderSidebar(){
+    const r = state.route.path;
+    const me = state.me;
+    let html = '';
+    html += navItem('#/', icons.home, 'Home', r === '/' || r === '' );
+    if (me) html += navItem('#/following', icons.feed, 'Following', r === '/following');
+    html += `<div class="nav-sep"></div>`;
+    if (me) {
+      html += navItem('#/upload', icons.upload, 'Upload', r === '/upload');
+      html += navItem('#/studio', icons.studio, 'Studio', r === '/studio' || r.startsWith('/studio/'));
+      html += navItem(`#/channel/${encodeURIComponent(me.username)}`, icons.mine, 'Profile', r === '/channel/'+me.username);
+      html += navItem('#/settings', icons.settings, 'Settings', r === '/settings');
+    } else {
+      html += `<div class="side-note">Log in to upload shorts, follow creators, and comment.<br><a class="btn sm primary" href="#/login">Log in</a></div>`;
+    }
+    html += `<div class="nav-sep"></div><div class="side-note">Fanly <span style="color:#6d6878">· short videos</span></div>`;
+    sidebar.innerHTML = html;
+  }
+  function pauseAll(except){
+    $$('.short video').forEach(v => { if (v !== except) { v.pause(); } });
+  }
+
+  function makeShort(v){
+    const owner = v.owner || {};
+    const desc = (v.desc || '').trim();
+    return `
+    <article class="short" data-id="${esc(v.id)}">
+      <div class="player-shell">
+        <video src="${esc(v.src)}" preload="metadata" loop playsinline ${state.muted?'muted':''} data-vid="${esc(v.id)}"></video>
+        <div class="play-hint"><span><svg viewBox="0 0 24 24"><path d="M8 5l11 7-11 7z"/></svg></span></div>
+        <button class="mute-btn" data-mute aria-label="${state.muted?'Unmute':'Mute'}" title="${state.muted?'Unmute':'Mute'}">
+          ${state.muted
+            ? '<svg class="icon" viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9H4z"/><path d="m16 9 5 5M21 9l-5 5"/></svg>'
+            : '<svg class="icon" viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9H4z"/><path d="M16 9a4 4 0 0 1 0 6M19 6a8 8 0 0 1 0 12"/></svg>'}
+        </button>
+        <div class="short-overlay">
+          <a class="short-owner" href="#/channel/${encodeURIComponent(owner.username||'')}">
+            ${avatarHtml(owner,'md')}
+            <div class="short-owner-meta">
+              <div class="short-owner-name">@${esc(owner.username||'user')}</div>
+              <div class="short-owner-sub">${esc(owner.name||owner.username||'')} · ${fmtNum(v.views)} views</div>
+            </div>
+          </a>
+          <div class="short-cap"><span class="title">${esc(v.title||'Untitled')}</span>${desc ? ` <span class="desc">— ${esc(desc)}</span>` : ''}</div>
+        </div>
+        <div class="progress-rail"><div class="progress-fill"></div></div>
+      </div>
+      <div class="short-actions">
+        <button class="act like-btn ${v.liked?'liked':''}" data-like="${esc(v.id)}" aria-label="Like">
+          <span class="act-bubble"><svg class="icon" viewBox="0 0 24 24"><path d="M12 21s-7-4.4-9.3-9A5.5 5.5 0 0 1 12 7a5.5 5.5 0 0 1 9.3 5c-2.3 4.6-9.3 9-9.3 9Z"/></svg></span>
+          <span class="act-label like-count">${fmtNum(v.likes)}</span>
+        </button>
+        <a class="act" href="#/watch/${encodeURIComponent(v.id)}" aria-label="Comments">
+          <span class="act-bubble"><svg class="icon" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></span>
+          <span class="act-label">${fmtNum(v.commentCount||0)}</span>
+        </a>
+        <button class="act" data-share="${esc(v.id)}" aria-label="Share">
+          <span class="act-bubble"><svg class="icon" viewBox="0 0 24 24"><path d="M4 12v7h16v-7"/><path d="M12 3v12"/><path d="m8 7 4-4 4 4"/></svg></span>
+          <span class="act-label">Share</span>
+        </button>
+        ${v.mine ? '' : `
+        <button class="act fan-btn ${v.fanned?'fanned':''}" data-fan="${esc(owner.username||'')}" data-vidowner="${esc(v.id)}" aria-label="${v.fanned?'Fanning':'Fan'}">
+          <span class="act-bubble"><svg class="icon" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></span>
+          <span class="act-label fan-label">${v.fanned?'Fanning':'Fan'}</span>
+        </button>`}
+        <a class="act" href="#/channel/${encodeURIComponent(owner.username||'')}" aria-label="Channel">
+          <span class="act-bubble" style="padding:0;overflow:hidden">${avatarHtml(owner,'')}</span>
+          <span class="act-label">${fmtNum(owner.fans||0)}</span>
+        </a>
+      </div>
+    </article>`;
+  }
+
+  async function renderFeed(kind){
+    const isFollowing = kind === 'following';
+    if (isFollowing && !state.me) return nav('#/login');
+    searchInput.value = '';
+    main.className = 'main feed-mode';
+    main.innerHTML = `
+      <div class="feed-wrap">
+        <div class="feed-top">
+          <div>
+            <div class="feed-title">${isFollowing ? 'Following' : 'For you'}</div>
+            <div class="feed-sub">${isFollowing ? 'Shorts from creators you fan' : 'Fresh shorts from the community'}</div>
+          </div>
+        </div>
+        <div class="feed-scroller" id="scroller"><div class="empty" style="margin:auto">Loading…</div></div>
+      </div>`;
+
+    try {
+      const data = await api(isFollowing ? '/api/feed?limit=24' : '/api/videos?sort=new&limit=24');
+      const scroller = $('#scroller');
+      if (!data.items.length) {
+        scroller.innerHTML = `<div class="empty" style="margin:auto"><h2>${isFollowing?'No shorts yet':'No shorts yet'}</h2><p>${isFollowing?'Fan creators to see their shorts here.':'Be the first to post a short.'}</p>${state.me?'<a class="btn primary" href="#/upload">Upload a short</a>':'<a class="btn primary" href="#/login">Log in to upload</a>'}</div>`;
+        return;
+      }
+      scroller.innerHTML = data.items.map(makeShort).join('');
+      wireFeed(scroller, data.items);
+    } catch(e) {
+      $('#scroller').innerHTML = `<div class="empty" style="margin:auto"><h2>Could not load</h2><p>${esc(e.message)}</p></div>`;
+    }
+  }
+  function wireFeed(scroller, items){
+    const byId = new Map(items.map(v => [v.id, v]));
+    // autoplay observer
+    const io = new IntersectionObserver((entries) => {
+      entries.forEach(entry => {
+        const v = entry.target;
+        if (entry.isIntersecting && entry.intersectionRatio >= 0.65) {
+          pauseAll(v);
+          v.muted = state.muted;
+          v.play().catch(()=>{});
+          const id = v.dataset.vid;
+          // count view (server de-dupes)
+          fetch(`/api/videos/${encodeURIComponent(id)}/view`, { method:'POST', credentials:'same-origin' })
+            .then(r=>r.json()).then(r => {
+              if (r && r.counted) {
+                const card = v.closest('.short');
+                const sub = card?.querySelector('.short-owner-sub');
+                const item = byId.get(id);
+                if (sub && item) sub.textContent = `${item.owner?.name || item.owner?.username || ''} · ${fmtNum(r.views)} views`;
+              }
+            }).catch(()=>{});
+        } else {
+          v.pause();
+        }
+      });
+    }, { root: scroller, threshold: [0.65] });
+
+    $$('.short video', scroller).forEach(video => {
+      io.observe(video);
+      // click to toggle pause
+      video.addEventListener('click', () => {
+        if (video.paused) { video.play().catch(()=>{}); } else { video.pause(); }
+        const hint = video.closest('.player-shell')?.querySelector('.play-hint');
+        if (hint) { hint.classList.toggle('show', video.paused); }
+      });
+      video.addEventListener('play', () => video.closest('.player-shell')?.querySelector('.play-hint')?.classList.remove('show'));
+      video.addEventListener('pause', () => { /* only show hint when user paused via click; handled above */ });
+      // progress
+      const fill = video.closest('.player-shell')?.querySelector('.progress-fill');
+      video.addEventListener('timeupdate', () => { if (fill && video.duration) fill.style.width = ((video.currentTime / video.duration) * 100) + '%'; });
+      // if metadata fails (bad file) keep it from breaking layout
+      video.addEventListener('error', () => { const shell = video.closest('.player-shell'); if (shell) shell.style.background = '#18181c'; });
+    });
+
+    // mute toggle (global)
+    scroller.addEventListener('click', (e) => {
+      const m = e.target.closest('[data-mute]');
+      if (!m) return;
+      state.muted = !state.muted;
+      $$('.short video', scroller).forEach(v => v.muted = state.muted);
+      $$('[data-mute]', scroller).forEach(btn => {
+        btn.setAttribute('aria-label', state.muted ? 'Unmute' : 'Mute');
+        btn.title = state.muted ? 'Unmute' : 'Mute';
+        btn.innerHTML = state.muted
+          ? '<svg class="icon" viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9H4z"/><path d="m16 9 5 5M21 9l-5 5"/></svg>'
+          : '<svg class="icon" viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9H4z"/><path d="M16 9a4 4 0 0 1 0 6M19 6a8 8 0 0 1 0 12"/></svg>';
+      });
+    });
+
+    // like
+    scroller.addEventListener('click', async (e) => {
+      const btn = e.target.closest('[data-like]');
+      if (!btn) return;
+      if (!state.me) return nav('#/login');
+      const id = btn.getAttribute('data-like');
+      try {
+        const r = await api(`/api/videos/${encodeURIComponent(id)}/like`, { method:'POST', body:'{}' });
+        btn.classList.toggle('liked', r.liked);
+        btn.querySelector('.like-count').textContent = fmtNum(r.likes);
+      } catch(err){ toast(err.message,'error'); }
+    });
+
+    // fan
+    scroller.addEventListener('click', async (e) => {
+      const btn = e.target.closest('[data-fan]');
+      if (!btn) return;
+      if (!state.me) return nav('#/login');
+      const username = btn.getAttribute('data-fan');
+      try {
+        const r = await api(`/api/fan/${encodeURIComponent(username)}`, { method:'POST', body:'{}' });
+        // update all fan buttons for this owner
+        $$(`[data-fan="${CSS.escape(username)}"]`, scroller).forEach(b => {
+          b.classList.toggle('fanned', r.fanned);
+          const lbl = b.querySelector('.fan-label'); if (lbl) lbl.textContent = r.fanned ? 'Fanning' : 'Fan';
+        });
+        toast(r.fanned ? 'Fanning' : 'Unfanned');
+      } catch(err){ toast(err.message,'error'); }
+    });
+
+    // share
+    scroller.addEventListener('click', async (e) => {
+      const btn = e.target.closest('[data-share]');
+      if (!btn) return;
+      const id = btn.getAttribute('data-share');
+      const url = location.origin + location.pathname + '#/watch/' + encodeURIComponent(id);
+      try {
+        if (navigator.share) await navigator.share({ title: 'Fanly', url });
+        else { await navigator.clipboard.writeText(url); toast('Link copied'); }
+      } catch { try { await navigator.clipboard.writeText(url); toast('Link copied'); } catch { prompt('Copy link:', url); } }
+    });
+  }
+  async function renderSearch(){
+    const q = (state.route.params.get('q') || '').trim();
+    searchInput.value = q;
+    main.className = 'main';
+    main.innerHTML = `
+      <div class="page-pad">
+        <div class="page-head">
+          <div><h1>${q ? 'Search' : 'Browse'}</h1><p>${q ? `Results for “${esc(q)}”` : 'Find a short'}</p></div>
+        </div>
+        <div id="grid" class="grid"><div class="empty">Loading…</div></div>
+      </div>`;
+    try {
+      const qs = new URLSearchParams({ sort:'new', limit:'24', page: state.route.params.get('page') || '1' });
+      if (q) qs.set('q', q);
+      const data = await api('/api/videos?' + qs.toString());
+      const grid = $('#grid');
+      if (!data.items.length) { grid.className=''; grid.innerHTML = `<div class="empty"><h2>No results</h2><p>Try a different search.</p></div>`; return; }
+      grid.innerHTML = data.items.map(v => {
+        const owner = v.owner || {};
+        return `
+        <a class="grid-card" href="#/watch/${encodeURIComponent(v.id)}">
+          <div class="grid-thumb">
+            <video preload="metadata" muted playsinline src="${esc(v.src)}#t=0.1"></video>
+            <div class="grid-play"><svg viewBox="0 0 24 24"><path d="M8 5l11 7-11 7z"/></svg></div>
+          </div>
+          <div class="grid-meta">
+            <div class="grid-title">${esc(v.title||'Untitled')}</div>
+            <div class="grid-sub">@${esc(owner.username||'')} · ${fmtNum(v.views)} views</div>
+          </div>
+        </a>`;
+      }).join('');
+    } catch(e) { $('#grid').outerHTML = `<div class="empty"><p>${esc(e.message)}</p></div>`; }
+  }
+
+  async function renderWatch(){
+    const id = state.route.path.split('/')[2];
+    searchInput.value = '';
+    main.className = 'main';
+    main.innerHTML = `<div class="page-pad"><div class="empty">Loading…</div></div>`;
+    try {
+      const data = await api('/api/videos/' + encodeURIComponent(id));
+      const v = data.video; const owner = v.owner || {};
+      document.title = `${v.title} - Fanly`;
+      fetch(`/api/videos/${encodeURIComponent(v.id)}/view`, { method:'POST', credentials:'same-origin' })
+        .then(r=>r.json()).then(r=>{ if(r&&r.counted){ const el=$('#watchViews'); if(el) el.textContent = fmtNum(r.views)+' views'; } }).catch(()=>{});
+      const desc = (v.desc||'').trim();
+      main.innerHTML = `
+      <div class="page-pad watch-page">
+        <div class="watch-shell">
+          <div class="player-shell watch-player">
+            <video id="player" src="${esc(v.src)}" controls autoplay loop playsinline ${state.muted?'muted':''}></video>
+          </div>
+          <div class="watch-side">
+            <div class="watch-head">
+              <a class="watch-owner" href="#/channel/${encodeURIComponent(owner.username||'')}">
+                ${avatarHtml(owner,'md')}
+                <div>
+                  <div class="owner-name">@${esc(owner.username||'')}</div>
+                  <div class="owner-sub">${fmtNum(owner.fans)} fans · <span id="watchViews">${fmtNum(v.views)} views</span></div>
+                </div>
+              </a>
+              ${v.mine ? `<a class="btn sm" href="#/studio/${encodeURIComponent(v.id)}">Edit</a>` : `<button class="btn sm ${v.fanned?'':'primary'}" id="fanBtn">${v.fanned?'Fanning':'Fan'}</button>`}
+            </div>
+            <h1 class="watch-title">${esc(v.title||'Untitled')}</h1>
+            ${desc ? `<p class="watch-desc">${esc(desc)}</p>` : ''}
+            <div class="watch-actions-row">
+              <button class="btn sm ${v.liked?'liked':''}" id="likeBtn">
+                <svg class="icon" viewBox="0 0 24 24"><path d="M12 21s-7-4.4-9.3-9A5.5 5.5 0 0 1 12 7a5.5 5.5 0 0 1 9.3 5c-2.3 4.6-9.3 9-9.3 9Z"/></svg>
+                <span id="likeCount">${fmtNum(v.likes)}</span>
+              </button>
+              <button class="btn sm" id="shareBtn"><svg class="icon" viewBox="0 0 24 24"><path d="M4 12v7h16v-7"/><path d="M12 3v12"/><path d="m8 7 4-4 4 4"/></svg>Share</button>
+              <span class="muted small">${new Date(v.createdAt).toLocaleDateString()}</span>
+            </div>
+
+            <div class="comments">
+              <h2 class="comments-title"><span id="commentCount">${data.comments.length}</span> Comments</h2>
+              ${state.me ? `
+              <form class="comment-form" id="commentForm">
+                ${avatarHtml(state.me,'md')}
+                <div class="comment-input-wrap">
+                  <textarea id="commentInput" rows="1" placeholder="Add a comment..." maxlength="1000"></textarea>
+                  <div class="comment-form-actions"><span></span><button type="submit" class="btn primary sm">Comment</button></div>
+                </div>
+              </form>` : `<div class="comment-login"><a href="#/login">Log in</a> to comment.</div>`}
+              <div class="comment-list" id="commentList">
+                ${data.comments.length ? data.comments.map(commentHtml).join('') : `<div class="muted" id="noComments">No comments yet.</div>`}
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>`;
+
+      $('#likeBtn').addEventListener('click', async () => {
+        if (!state.me) return nav('#/login');
+        try { const r = await api(`/api/videos/${encodeURIComponent(v.id)}/like`, {method:'POST', body:'{}'}); $('#likeCount').textContent = fmtNum(r.likes); $('#likeBtn').classList.toggle('liked', r.liked); }
+        catch(e){ toast(e.message,'error'); }
+      });
+      const fanBtn = $('#fanBtn');
+      if (fanBtn) fanBtn.addEventListener('click', async () => {
+        if (!state.me) return nav('#/login');
+        try { const r = await api(`/api/fan/${encodeURIComponent(owner.username)}`, {method:'POST', body:'{}'}); fanBtn.textContent = r.fanned?'Fanning':'Fan'; fanBtn.classList.toggle('primary', !r.fanned); $('.owner-sub').innerHTML = `${fmtNum(r.fans)} fans · <span id="watchViews">${$('#watchViews').textContent}</span>`; }
+        catch(e){ toast(e.message,'error'); }
+      });
+      $('#shareBtn').addEventListener('click', async () => {
+        const url = location.href;
+        try { if (navigator.share) await navigator.share({title:v.title,url}); else { await navigator.clipboard.writeText(url); toast('Link copied'); } }
+        catch { try { await navigator.clipboard.writeText(url); toast('Link copied'); } catch { prompt('Copy link:', url); } }
+      });
+      const form = $('#commentForm');
+      if (form) form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const input = $('#commentInput'); const text = input.value.trim(); if (!text) return;
+        const btn = form.querySelector('button'); btn.disabled = true;
+        try {
+          const r = await api(`/api/videos/${encodeURIComponent(v.id)}/comment`, {method:'POST', body: JSON.stringify({text})});
+          $('#noComments')?.remove();
+          $('#commentList').insertAdjacentHTML('afterbegin', commentHtml(r.comment));
+          input.value=''; $('#commentCount').textContent = String(Number($('#commentCount').textContent||0)+1);
+        } catch(err){ toast(err.message,'error'); } finally { btn.disabled=false; }
+      });
+      $('#commentList').addEventListener('click', async (e) => {
+        const btn = e.target.closest('[data-del-comment]'); if (!btn) return;
+        if (!confirm('Delete this comment?')) return;
+        const cid = btn.getAttribute('data-del-comment');
+        try { await api('/api/comments/'+encodeURIComponent(cid), {method:'DELETE'}); btn.closest('.comment')?.remove(); $('#commentCount').textContent = String(Math.max(0, Number($('#commentCount').textContent||0)-1)); }
+        catch(err){ toast(err.message,'error'); }
+      });
+    } catch(e) {
+      main.innerHTML = `<div class="page-pad"><div class="empty"><h2>Video unavailable</h2><p>${esc(e.message)}</p><a class="btn" href="#/">Go home</a></div></div>`;
+    }
+  }
+
+  function commentHtml(c){
+    const owner = c.owner || {};
+    return `<div class="comment">
+      <a href="#/channel/${encodeURIComponent(owner.username||'')}">${avatarHtml(owner,'md')}</a>
+      <div class="comment-body">
+        <div class="comment-head"><a class="comment-author" href="#/channel/${encodeURIComponent(owner.username||'')}">@${esc(owner.username||'')}</a><span class="comment-time">${timeAgo(c.createdAt)}</span></div>
+        <div class="comment-text">${esc(c.text)}</div>
+      </div>
+      ${c.mine ? `<button class="btn ghost sm comment-del" data-del-comment="${esc(c.id)}" aria-label="Delete comment">✕</button>`:''}
+    </div>`;
+  }
+  async function renderChannel(){
+    const username = state.route.path.split('/')[2] || '';
+    searchInput.value = ''; main.className='main';
+    main.innerHTML = `<div class="page-pad"><div class="empty">Loading…</div></div>`;
+    try {
+      const data = await api('/api/users/' + encodeURIComponent(username));
+      const u = data.user; const isMe = !!data.isMe;
+      const videos = await api('/api/videos?owner=' + encodeURIComponent(u.username) + '&sort=new&limit=30');
+      document.title = `${u.name} - Fanly`;
+      main.innerHTML = `
+      <div class="page-pad">
+        <div class="channel-hero">
+          <div class="channel-banner"></div>
+          <div class="channel-head">
+            ${avatarHtml(u,'xl')}
+            <div class="channel-id">
+              <h1 class="channel-name">${esc(u.name)}</h1>
+              <div class="channel-sub">@${esc(u.username)} <span class="dot"></span> <span id="fanCount">${fmtNum(u.fans)}</span> fans <span class="dot"></span> ${fmtNum(u.videoCount)} shorts</div>
+              ${u.bio ? `<div class="channel-bio">${esc(u.bio)}</div>` : ''}
+            </div>
+            <div class="channel-actions">
+              ${isMe
+                ? `<a class="btn" href="#/settings">Edit profile</a><a class="btn" href="#/studio">Studio</a>`
+                : `<button class="btn ${data.fanned?'':'primary'}" id="fanBtn">${data.fanned ? 'Fanning' : 'Fan'}</button>`}
+            </div>
+          </div>
+        </div>
+        <div class="section-title">Shorts</div>
+        <div id="grid" class="grid"></div>
+      </div>`;
+      const grid = $('#grid');
+      if (!videos.items.length) { grid.className=''; grid.innerHTML = `<div class="empty"><h2>No shorts yet</h2><p>${isMe?'Shorts you upload will show up here.':'This creator has not posted yet.'}</p>${isMe?'<a class="btn primary" href="#/upload">Upload a short</a>':''}</div>`; }
+      else {
+        grid.innerHTML = videos.items.map(v => {
+          const owner = v.owner || {};
+          return `<a class="grid-card" href="#/watch/${encodeURIComponent(v.id)}">
+            <div class="grid-thumb"><video preload="metadata" muted playsinline src="${esc(v.src)}#t=0.1"></video><div class="grid-play"><svg viewBox="0 0 24 24"><path d="M8 5l11 7-11 7z"/></svg></div></div>
+            <div class="grid-meta"><div class="grid-title">${esc(v.title||'Untitled')}</div><div class="grid-sub">${fmtNum(v.views)} views · ${timeAgo(v.createdAt)}</div></div>
+          </a>`;
+        }).join('');
+      }
+      const fanBtn = $('#fanBtn');
+      if (fanBtn) fanBtn.addEventListener('click', async () => {
+        if (!state.me) return nav('#/login');
+        try { const r = await api(`/api/fan/${encodeURIComponent(u.username)}`, {method:'POST', body:'{}'}); fanBtn.textContent = r.fanned?'Fanning':'Fan'; fanBtn.classList.toggle('primary', !r.fanned); $('#fanCount').textContent = fmtNum(r.fans); }
+        catch(e){ toast(e.message,'error'); }
+      });
+    } catch(e) {
+      main.innerHTML = `<div class="page-pad"><div class="empty"><h2>Channel not found</h2><p>${esc(e.message)}</p></div></div>`;
+    }
+  }
+  async function renderUpload(){
+    if (!state.me) return nav('#/login');
+    searchInput.value = ''; main.className='main';
+    main.innerHTML = `
+      <div class="page-pad">
+        <div class="page-head"><div><h1>Upload a short</h1><p>Vertical, quick, and straight to the point.</p></div></div>
+        <div class="panel form-panel">
+          <form id="uploadForm" class="stack">
+            <label class="field">
+              <span>Video file</span>
+              <input type="file" id="videoFile" accept="video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov" required>
+              <small class="muted">MP4, WebM, or MOV. Max 100 MB. Keep it short (under 60s recommended).</small>
+            </label>
+            <label class="field"><span>Title</span><input type="text" id="videoTitle" maxlength="100" placeholder="Title" required></label>
+            <label class="field"><span>Caption</span><textarea id="videoDesc" rows="4" maxlength="1000" placeholder="Caption (optional)"></textarea></label>
+            <div id="uploadPreview" class="upload-preview hidden"><video id="previewPlayer" controls playsinline muted loop></video></div>
+            <div class="form-actions">
+              <button type="submit" class="btn primary" id="uploadBtn">Post short</button>
+              <span class="muted" id="uploadStatus"></span>
+            </div>
+            <div class="progress hidden" id="uploadProgress"><div class="progress-bar" id="uploadBar"></div></div>
+          </form>
+        </div>
+      </div>`;
+    const fileInput = $('#videoFile'); const titleInput = $('#videoTitle');
+    let pickedDuration = 0;
+    fileInput.addEventListener('change', () => {
+      const f = fileInput.files[0]; if (!f) return;
+      if (!titleInput.value) titleInput.value = f.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g,' ').trim().slice(0,100);
+      const url = URL.createObjectURL(f);
+      const pv = $('#previewPlayer'); pv.src = url; $('#uploadPreview').classList.remove('hidden');
+      pv.onloadedmetadata = () => { pickedDuration = isFinite(pv.duration) ? pv.duration : 0; if (pickedDuration > 60) { $('#uploadStatus').textContent = 'Tip: this is over 60s — Fanly is best for shorts.'; } };
+    });
+    $('#uploadForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const file = fileInput.files[0]; if (!file) return;
+      const title = titleInput.value.trim() || 'Untitled';
+      const desc = $('#videoDesc').value.trim();
+      const btn = $('#uploadBtn'); const status = $('#uploadStatus'); const progress = $('#uploadProgress'); const bar = $('#uploadBar');
+      btn.disabled = true; status.textContent = 'Uploading…'; progress.classList.remove('hidden'); bar.style.width='0%';
+      try {
+        await new Promise((resolve, reject) => {
+          const xhr = new XMLHttpRequest();
+          xhr.open('POST', '/api/videos?title=' + encodeURIComponent(title) + '&desc=' + encodeURIComponent(desc) + '&duration=' + encodeURIComponent(String(pickedDuration||0)));
+          xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
+          xhr.upload.onprogress = (ev) => { if (ev.lengthComputable) { const pct = (ev.loaded/ev.total)*100; bar.style.width=pct.toFixed(1)+'%'; status.textContent = `Uploading… ${Math.round(pct)}%`; } };
+          xhr.onload = () => { if (xhr.status>=200 && xhr.status<300) { try { resolve(JSON.parse(xhr.responseText)); } catch { resolve({}); } } else { try { reject(new Error(JSON.parse(xhr.responseText).error||'Upload failed')); } catch { reject(new Error('Upload failed')); } } };
+          xhr.onerror = () => reject(new Error('Network error during upload'));
+          xhr.send(file);
+        });
+        status.textContent = 'Posted!'; bar.style.width='100%'; toast('Short posted');
+        setTimeout(() => nav('#/'), 500);
+      } catch(err) { status.textContent = err.message; toast(err.message,'error'); btn.disabled=false; }
+    });
+  }
+
+  async function renderStudio(){
+    if (!state.me) return nav('#/login');
+    searchInput.value = ''; main.className='main';
+    main.innerHTML = `<div class="page-pad"><div class="page-head"><div><h1>Studio</h1><p>Manage your shorts.</p></div><a class="btn primary" href="#/upload">Upload</a></div><div id="studioList" class="stack"><div class="empty">Loading…</div></div></div>`;
+    try {
+      const data = await api('/api/videos?owner=' + encodeURIComponent(state.me.username) + '&sort=new&limit=50');
+      const list = $('#studioList');
+      if (!data.items.length) { list.innerHTML = `<div class="empty"><h2>No shorts yet</h2><p>Upload your first short.</p><a class="btn primary" href="#/upload">Upload</a></div>`; return; }
+      list.innerHTML = data.items.map(v => `
+        <div class="studio-item" data-vid="${esc(v.id)}">
+          <a class="thumb small" href="#/watch/${encodeURIComponent(v.id)}"><video preload="metadata" muted playsinline src="${esc(v.src)}#t=0.1"></video></a>
+          <div class="studio-meta">
+            <div class="studio-title"><a href="#/watch/${encodeURIComponent(v.id)}">${esc(v.title)}</a></div>
+            <div class="muted small">${fmtNum(v.views)} views <span class="dot"></span> ${fmtNum(v.likes)} likes <span class="dot"></span> ${fmtNum(v.commentCount)} comments <span class="dot"></span> ${timeAgo(v.createdAt)}</div>
+          </div>
+          <div class="studio-actions">
+            <a class="btn sm" href="#/studio/${encodeURIComponent(v.id)}">Edit</a>
+            <button class="btn sm danger" data-del="${esc(v.id)}">Delete</button>
+          </div>
+        </div>`).join('');
+      list.addEventListener('click', async (e) => {
+        const btn = e.target.closest('[data-del]'); if (!btn) return;
+        if (!confirm('Delete this short permanently?')) return;
+        const id = btn.getAttribute('data-del'); btn.disabled = true;
+        try { await api('/api/videos/'+encodeURIComponent(id), {method:'DELETE'}); btn.closest('.studio-item').remove(); toast('Deleted'); }
+        catch(err){ toast(err.message,'error'); btn.disabled=false; }
+      });
+    } catch(e) { $('#studioList').innerHTML = `<div class="empty"><p>${esc(e.message)}</p></div>`; }
+  }
+
+  async function renderStudioEdit(){
+    if (!state.me) return nav('#/login');
+    const id = state.route.path.split('/')[2]; searchInput.value=''; main.className='main';
+    main.innerHTML = `<div class="page-pad"><div class="empty">Loading…</div></div>`;
+    try {
+      const data = await api('/api/videos/'+encodeURIComponent(id)); const v = data.video;
+      if (!v.mine) { main.innerHTML = `<div class="page-pad"><div class="empty"><h2>Not allowed</h2></div></div>`; return; }
+      main.innerHTML = `<div class="page-pad"><div class="page-head"><div><h1>Edit short</h1></div><a class="btn" href="#/watch/${encodeURIComponent(v.id)}">View</a></div>
+        <div class="panel form-panel"><div class="edit-preview"><video controls playsinline loop muted src="${esc(v.src)}"></video></div>
+        <form id="editForm" class="stack">
+          <label class="field"><span>Title</span><input id="editTitle" type="text" maxlength="100" value="${esc(v.title)}" required></label>
+          <label class="field"><span>Caption</span><textarea id="editDesc" rows="5" maxlength="1000">${esc(v.desc||'')}</textarea></label>
+          <div class="form-actions"><button class="btn primary" type="submit">Save</button><a class="btn" href="#/studio">Back</a></div>
+          <div class="muted small" id="editStatus"></div>
+        </form></div></div>`;
+      $('#editForm').addEventListener('submit', async (e) => {
+        e.preventDefault(); const btn = e.target.querySelector('button'); btn.disabled = true;
+        try { await api('/api/videos/'+encodeURIComponent(v.id), {method:'PATCH', body: JSON.stringify({title: $('#editTitle').value.trim(), desc: $('#editDesc').value.trim()})}); $('#editStatus').textContent='Saved.'; toast('Saved'); }
+        catch(err){ $('#editStatus').textContent=err.message; toast(err.message,'error'); } finally { btn.disabled=false; }
+      });
+    } catch(e) { main.innerHTML = `<div class="page-pad"><div class="empty"><p>${esc(e.message)}</p></div></div>`; }
+  }
+
+  async function renderSettings(){
+    if (!state.me) return nav('#/login');
+    const me = state.me; searchInput.value=''; main.className='main';
+    main.innerHTML = `<div class="page-pad"><div class="page-head"><div><h1>Settings</h1><p>Your profile.</p></div></div>
+      <div class="panel form-panel"><form id="profileForm" class="stack">
+        <div class="settings-avatar-row">${avatarHtml(me,'xl')}<div class="field" style="flex:1"><span>Avatar emoji</span><input id="setAvatar" type="text" value="${esc(me.avatar||'🙂')}" maxlength="4" style="max-width:120px"></div></div>
+        <label class="field"><span>Display name</span><input id="setName" type="text" maxlength="30" value="${esc(me.name||'')}"></label>
+        <label class="field"><span>Username</span><input type="text" value="${esc(me.username)}" disabled><small class="muted">Usernames can’t be changed.</small></label>
+        <label class="field"><span>Bio</span><textarea id="setBio" rows="4" maxlength="200" placeholder="About you">${esc(me.bio||'')}</textarea></label>
+        <div class="form-actions"><button class="btn primary" type="submit">Save</button><button class="btn danger" type="button" id="logoutBtn">Log out</button></div>
+        <div class="muted small" id="settingsStatus"></div>
+      </form></div></div>`;
+    $('#profileForm').addEventListener('submit', async (e) => {
+      e.preventDefault(); const btn = e.target.querySelector('button[type=submit]'); btn.disabled=true;
+      try { const r = await api('/api/profile', {method:'POST', body: JSON.stringify({name:$('#setName').value.trim(), bio:$('#setBio').value, avatar:$('#setAvatar').value})}); state.me=r.user; renderTopbar(); renderSidebar(); toast('Saved'); $('#settingsStatus').textContent='Saved.'; }
+      catch(err){ toast(err.message,'error'); $('#settingsStatus').textContent=err.message; } finally{ btn.disabled=false; }
+    });
+    $('#logoutBtn').addEventListener('click', async () => { await api('/api/logout',{method:'POST',body:'{}'}).catch(()=>{}); state.me=null; renderTopbar(); renderSidebar(); nav('#/'); toast('Logged out'); });
+  }
+
+  function renderLogin(){
+    if (state.me) return nav('#/');
+    searchInput.value=''; main.className='main';
+    const mode = state.route.params.get('mode') === 'signup' ? 'signup' : 'login';
+    main.innerHTML = `<div class="page-pad auth-wrap"><div class="panel auth-panel">
+      <div class="auth-brand"><div class="logo" aria-hidden="true"><svg viewBox="0 0 24 24" style="width:18px;height:18px;fill:#1a1216"><path d="M8 5l11 7-11 7z"/></svg></div><span class="auth-name"><em>Fan</em>ly</span></div>
+      <h1>${mode==='signup' ? 'Create account' : 'Log in'}</h1>
+      <p class="muted">${mode==='signup' ? 'Claim your name and start posting shorts.' : 'Welcome back to Fanly.'}</p>
+      <form id="authForm" class="stack" novalidate>
+        ${mode==='signup' ? `<label class="field"><span>Display name</span><input id="authName" type="text" maxlength="30" placeholder="Your name"></label>`:''}
+        <label class="field"><span>Username</span><input id="authUser" type="text" minlength="3" maxlength="20" pattern="[a-zA-Z0-9_.]{3,20}" placeholder="letters, numbers, _ or ." autocomplete="username" required></label>
+        <label class="field"><span>Password</span><input id="authPass" type="password" minlength="8" maxlength="128" placeholder="${mode==='signup'?'At least 8 characters':'Password'}" autocomplete="${mode==='signup'?'new-password':'current-password'}" required></label>
+        <div class="form-error" id="authError" role="status" aria-live="polite"></div>
+        <button class="btn primary auth-submit" type="submit">${mode==='signup' ? 'Create account' : 'Log in'}</button>
+      </form>
+      <div class="auth-switch">${mode==='signup' ? `Have an account? <a href="#/login">Log in</a>` : `New here? <a href="#/login?mode=signup">Create account</a>`}</div>
+    </div></div>`;
+    $('#authForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const err = $('#authError'); err.textContent='';
+      const username = $('#authUser').value.trim(); const password = $('#authPass').value; const name = $('#authName') ? $('#authName').value.trim() : '';
+      if (!/^[a-zA-Z0-9_.]{3,20}$/.test(username)) { err.textContent='Username must be 3-20 chars: letters, numbers, _ or .'; return; }
+      if (password.length < 8) { err.textContent='Password must be at least 8 characters.'; return; }
+      const btn = e.target.querySelector('button[type=submit]'); btn.disabled=true;
+      try { await api(mode==='signup'?'/api/signup':'/api/login', {method:'POST', body: JSON.stringify({username,password,name})}); const me = await api('/api/me'); state.me=me.user; renderTopbar(); renderSidebar(); nav('#/'); toast(mode==='signup'?'Welcome to Fanly':'Welcome back'); }
+      catch(ex){ err.textContent=ex.message; } finally { btn.disabled=false; }
+    });
+  }
+
+  function renderNotFound(){ main.className='main'; main.innerHTML = `<div class="page-pad"><div class="empty"><h2>Not found</h2><p>This page doesn’t exist.</p><a class="btn" href="#/">Go home</a></div></div>`; }
+  async function render(){
+    renderTopbar(); renderSidebar();
+    const r = state.route; const path = r.path;
+    document.title = 'Fanly';
+    try {
+      if (path === '/' || path === '') return await renderFeed('foryou');
+      if (path === '/following') return await renderFeed('following');
+      if (path === '/search') return await renderSearch();
+      if (path.startsWith('/watch/')) return await renderWatch();
+      if (path.startsWith('/channel/')) return await renderChannel();
+      if (path === '/upload') return await renderUpload();
+      if (path === '/studio') return await renderStudio();
+      if (path.startsWith('/studio/')) return await renderStudioEdit();
+      if (path === '/settings') return await renderSettings();
+      if (path === '/login') return renderLogin();
+      return renderNotFound();
+    } catch (e) { console.error(e); main.className='main'; main.innerHTML = `<div class="page-pad"><div class="empty"><h2>Something went wrong</h2><p>${esc(e.message)}</p></div></div>`; }
+  }
+
+  async function boot(){
+    try { const d = await api('/api/me'); state.me = d.user; } catch { state.me = null; }
+    render();
+  }
+  boot();
+})();
+</script>
+<style>
+  .page-pad{padding:24px 28px 40px;max-width:1400px;margin:0 auto}
+  .page-head{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;margin-bottom:22px;flex-wrap:wrap}
+  .page-head h1{margin:0;font-size:30px;letter-spacing:-.6px}
+  .page-head p{margin:6px 0 0;color:var(--muted)}
+  .muted{color:var(--muted)} .small{font-size:13px}
+  .stack{display:flex;flex-direction:column;gap:16px}
+  .panel{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:22px}
+  .form-panel{max-width:820px}
+  .field{display:flex;flex-direction:column;gap:8px}
+  .field > span{font-weight:700;font-size:14px}
+  .field input[type="text"],.field input[type="password"],.field textarea{
+    background:var(--bg2);border:1px solid var(--line2);color:var(--ink);padding:12px 14px;border-radius:10px;outline:none;width:100%;
+  }
+  .field input:focus,.field textarea:focus{border-color:#7a6270}
+  .field input[disabled]{opacity:.6;cursor:not-allowed}
+  .field textarea{resize:vertical;min-height:90px;line-height:1.5}
+  .field input[type="file"]{padding:18px;border:1px dashed #4a3a44;border-radius:12px;background:#141216;color:var(--muted)}
+  .form-actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:6px}
+  .form-error{color:var(--danger);font-size:14px;min-height:1.2em}.form-error:empty{display:none}
+  .progress{height:8px;background:#2a2833;border-radius:99px;overflow:hidden}.progress-bar{height:100%;width:0;background:var(--grad);transition:width .15s}
+  .upload-preview video{width:min(320px,100%);aspect-ratio:9/16;object-fit:contain;background:#000;border-radius:16px}
+
+  /* grid for search/channel */
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:20px 16px}
+  .grid-card{min-width:0}
+  .grid-thumb{position:relative;aspect-ratio:9/14;background:#18181d;border-radius:14px;overflow:hidden;border:1px solid #25252c}
+  .grid-thumb video{width:100%;height:100%;object-fit:cover;position:absolute;inset:0}
+  .grid-play{position:absolute;inset:auto auto 10px 10px;width:34px;height:34px;border-radius:50%;background:rgba(0,0,0,.55);display:grid;place-items:center}
+  .grid-play svg{width:14px;height:14px;fill:#fff;margin-left:2px}
+  .grid-meta{padding:10px 2px 0}
+  .grid-title{font-weight:700;font-size:14px;line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+  .grid-sub{color:var(--muted);font-size:13px;margin-top:4px}
+
+  /* watch page */
+  .watch-page{max-width:1280px}
+  .watch-shell{display:grid;grid-template-columns:minmax(0,520px) minmax(0,1fr);gap:28px;align-items:start}
+  .watch-player{width:100%;max-width:520px;aspect-ratio:9/16;max-height:calc(100dvh - 120px)}
+  .watch-side{min-width:0;padding-top:6px}
+  .watch-head{display:flex;align-items:center;justify-content:space-between;gap:14px;margin-bottom:14px;flex-wrap:wrap}
+  .watch-owner{display:flex;align-items:center;gap:12px}
+  .owner-name{font-weight:800;font-size:16px}.owner-sub{color:var(--muted);font-size:13px;margin-top:2px}
+  .watch-title{margin:0 0 8px;font-size:24px;line-height:1.25;letter-spacing:-.3px}
+  .watch-desc{margin:0 0 16px;color:#dddbe3;white-space:pre-wrap;line-height:1.6}
+  .watch-actions-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding-bottom:18px;border-bottom:1px solid var(--line);margin-bottom:18px}
+  .btn.liked{color:#ff7b93;border-color:#5a3040;background:#2a1a22}
+
+  /* comments */
+  .comments-title{font-size:18px;margin:0 0 18px}
+  .comment-form{display:flex;gap:14px;margin-bottom:22px}
+  .comment-input-wrap{flex:1;min-width:0}
+  .comment-input-wrap textarea{width:100%;background:transparent;border:0;border-bottom:1px solid var(--line2);color:var(--ink);padding:8px 0;resize:vertical;min-height:28px;outline:none}
+  .comment-input-wrap textarea:focus{border-bottom-color:#aaa}
+  .comment-form-actions{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-top:10px}
+  .comment-login{padding:10px 0 18px;color:var(--muted)} .comment-login a{color:#ff9fb0;text-decoration:underline}
+  .comment-list{display:flex;flex-direction:column;gap:18px}
+  .comment{display:flex;gap:12px;align-items:flex-start}
+  .comment-body{flex:1;min-width:0}
+  .comment-head{display:flex;align-items:baseline;gap:8px;margin-bottom:4px}
+  .comment-author{font-weight:700;font-size:13px}
+  .comment-time{color:var(--muted);font-size:12px}
+  .comment-text{white-space:pre-wrap;word-wrap:break-word;line-height:1.55;font-size:14px}
+  .comment-del{margin-left:auto;color:var(--soft);padding:4px 8px}
+
+  /* channel */
+  .channel-hero{margin:0 0 24px}
+  .channel-banner{height:170px;border-radius:18px;background:
+    radial-gradient(600px 200px at 20% 20%, rgba(255,191,95,.30), transparent 60%),
+    radial-gradient(500px 220px at 75% 40%, rgba(255,77,125,.24), transparent 60%),
+    linear-gradient(135deg,#2b2230,#17161d 60%,#221a24); border:1px solid var(--line)}
+  .channel-head{display:flex;gap:20px;align-items:flex-start;padding:0 10px;margin-top:-28px;flex-wrap:wrap}
+  .channel-id{flex:1;min-width:220px;padding-top:34px}
+  .channel-name{margin:0;font-size:32px;letter-spacing:-.6px}
+  .channel-sub{color:var(--muted);margin-top:6px;font-size:14px}
+  .channel-bio{margin-top:10px;color:#dddbe3;white-space:pre-wrap;max-width:720px;line-height:1.55}
+  .channel-actions{display:flex;gap:10px;padding-top:40px;margin-left:auto;flex-wrap:wrap}
+  .section-title{font-size:20px;font-weight:800;margin:8px 0 18px;padding-bottom:10px;border-bottom:1px solid var(--line)}
+  .dot::before{content:"·";margin:0 6px;color:#6d6878}
+
+  /* studio */
+  .studio-item{display:flex;gap:16px;align-items:center;padding:14px;background:var(--panel);border:1px solid var(--line);border-radius:14px}
+  .thumb.small{width:96px;min-width:96px;aspect-ratio:9/16;border-radius:10px;overflow:hidden;background:#000;display:block}
+  .thumb.small video{width:100%;height:100%;object-fit:cover}
+  .studio-meta{flex:1;min-width:0}
+  .studio-title{font-weight:700;margin-bottom:6px;font-size:16px}
+  .studio-actions{display:flex;gap:8px;flex-wrap:wrap}
+  .edit-preview video{width:min(320px,100%);aspect-ratio:9/16;object-fit:contain;background:#000;border-radius:16px}
+
+  /* auth */
+  .auth-wrap{min-height:calc(100vh - 120px);display:grid;place-items:center;padding:20px 0}
+  .auth-panel{width:min(460px,100%);padding:30px}
+  .auth-brand{display:flex;align-items:center;gap:10px;margin-bottom:18px}
+  .auth-name{font-size:30px;font-weight:800;letter-spacing:-1px}
+  .auth-name em{font-style:normal;background:var(--grad);-webkit-background-clip:text;color:transparent}
+  .auth-panel h1{margin:0 0 6px;font-size:30px;letter-spacing:-.5px}
+  .auth-panel > p{margin:0 0 22px}
+  .auth-submit{width:100%;justify-content:center;margin-top:8px;padding:12px 16px}
+  .auth-switch{margin-top:20px;color:var(--muted);font-size:14px;text-align:center}
+  .auth-switch a{color:#ff9fb0;text-decoration:underline}
+  .settings-avatar-row{display:flex;gap:20px;align-items:flex-start}
+
+  .empty{padding:56px 24px;text-align:center;color:var(--muted);background:var(--panel);border:1px dashed var(--line2);border-radius:16px}
+  .empty h2{color:var(--ink);margin:0 0 8px;font-size:22px}.empty p{margin:0 0 18px}
+
+  .toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%) translateY(16px);background:#2d2b35;color:var(--ink);padding:12px 20px;border-radius:10px;border:1px solid var(--line2);box-shadow:0 10px 30px rgba(0,0,0,.35);z-index:200;opacity:0;pointer-events:none;transition:all .2s;font-size:14px;max-width:min(560px,calc(100vw - 32px))}
+  .toast.show{opacity:1;transform:translateX(-50%) translateY(0)} .toast.error{border-color:#6a3040;color:#ffd7dd}
+
+  @media (max-width: 1100px){
+    .watch-shell{grid-template-columns:1fr;gap:20px}
+    .watch-player{max-width:min(520px,100%);margin:0 auto}
+  }
+  @media (max-width: 900px){
+    .app{grid-template-columns:76px minmax(0,1fr)}
+    .sidebar{padding:10px 6px}
+    .nav-item span,.side-note{display:none}
+    .nav-item{justify-content:center;padding:12px}
+    .nav-sep{margin:10px 4px}
+  }
+  @media (max-width: 700px){
+    body{overflow:auto}
+    .app{grid-template-columns:1fr;grid-template-rows:64px minmax(0,1fr) auto;height:auto;min-height:100dvh}
+    .topbar{flex-wrap:wrap;gap:10px;padding:10px 12px}
+    .brand{order:1}.top-actions{order:2}
+    .search{order:3;flex-basis:100%;max-width:none}
+    .sidebar{order:3;position:sticky;bottom:0;border-right:0;border-top:1px solid var(--line);background:rgba(10,10,12,.96);backdrop-filter:blur(14px);display:flex;justify-content:space-around;padding:6px 4px;z-index:60;overflow:visible}
+    .nav-item{flex-direction:column;gap:4px;font-size:10px;padding:8px 6px;margin:0;min-width:60px}
+    .nav-item span{display:block;font-size:10px}
+    .main{order:2;overflow:visible}
+    .main.feed-mode{overflow:visible}
+    .feed-wrap{padding:8px 10px 10px}
+    .feed-scroller{max-height:calc(100dvh - 210px);min-height:60vh}
+    .short{min-height:auto;gap:10px}
+    .player-shell{width:min(100%, 48vh)}
+    .short-actions{gap:10px}
+    .act-bubble{width:46px;height:46px}
+    .page-pad{padding:18px 14px 30px}
+    .hide-mobile{display:none}
+    .channel-head{margin-top:-20px}.channel-id{padding-top:10px}.channel-actions{padding-top:0;margin-left:0;width:100%}
+    .studio-item{flex-direction:column;align-items:stretch}.studio-item .thumb.small{width:140px}
+  }
+</style>
+</body>
+</html>
