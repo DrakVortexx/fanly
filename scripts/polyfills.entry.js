@@ -1,0 +1,13 @@
+require('core-js/modules/es.promise');
+require('core-js/modules/es.promise.finally');
+require('core-js/modules/es.array.includes');
+require('core-js/modules/es.string.includes');
+require('core-js/modules/es.string.starts-with');
+require('core-js/modules/es.string.ends-with');
+require('core-js/modules/es.object.assign');
+require('core-js/modules/es.array.find');
+require('core-js/modules/es.array.find-index');
+require('core-js/modules/es.map');
+require('core-js/modules/es.set');
+require('core-js/modules/web.url-search-params');
+require('whatwg-fetch');

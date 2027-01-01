@@ -16,6 +16,32 @@ function _nonIterableSpread() { throw new TypeError("Invalid attempt to spread n
 function _unsupportedIterableToArray(t, e) { if (t) { if ("string" == typeof t) return _arrayLikeToArray(t, e); var o = {}.toString.call(t).slice(8, -1); return "Object" === o && t.constructor && (o = t.constructor.name), "Map" === o || "Set" === o ? Array.from(t) : "Arguments" === o || /^(?:Ui|I)nt(?:8|16|32)(?:Clamped)?Array$/.test(o) ? _arrayLikeToArray(t, e) : void 0; } }
 function _iterableToArray(r) { var e = "undefined" != typeof Symbol && r[Symbol.iterator] || r["@@iterator"]; if (Array.isArray(r) && (null == e || e === ("undefined" != typeof Symbol && [][Symbol.iterator]) || e === []["@@iterator"])) return r; if (null != e) { for (var t, o = [], a = e.call(r); !(t = a.next()).done;) o.push(t.value); return o; } }
 function _arrayLikeToArray(r, a) { (null == a || a > r.length) && (a = r.length); for (var e = 0, n = Array(a); e < a; e++) n[e] = r[e]; return n; }
+if (!Element.prototype.closest) {
+  Element.prototype.closest = function (s) {
+    var el = this;
+    do {
+      if (el.matches ? el.matches(s) : el.msMatchesSelector && el.msMatchesSelector(s)) return el;
+      el = el.parentElement || el.parentNode;
+    } while (el && el.nodeType === 1);
+    return null;
+  };
+}
+if (!Element.prototype.matches) {
+  Element.prototype.matches = Element.prototype.msMatchesSelector || Element.prototype.webkitMatchesSelector || function (s) {
+    var m = (this.document || this.ownerDocument).querySelectorAll(s);
+    var i = m.length;
+    while (--i >= 0 && m.item(i) !== this) {}
+    return i > -1;
+  };
+}
+if (typeof window.IntersectionObserver === 'undefined') {
+  window.IntersectionObserver = function (cb) {
+    this.observe = function () {};
+    this.unobserve = function () {};
+    this.disconnect = function () {};
+  };
+  window.__noIO = true;
+}
 (function () {
   'use strict';
 
@@ -87,7 +113,7 @@ function _arrayLikeToArray(r, a) { (null == a || a > r.length) && (a = r.length)
             opts = _args5.length > 1 && _args5[1] !== undefined ? _args5[1] : {};
             _context5.n = 1;
             return fetch(path, _objectSpread({
-              headers: _objectSpread(_objectSpread({}, opts.body instanceof FormData ? {} : {
+              headers: _objectSpread(_objectSpread({}, typeof FormData !== 'undefined' && opts.body instanceof FormData ? {} : {
                 'Content-Type': 'application/json'
               }), opts.headers || {}),
               credentials: 'same-origin'
@@ -540,7 +566,7 @@ function _arrayLikeToArray(r, a) { (null == a || a > r.length) && (a = r.length)
           case 3:
             grid.innerHTML = data.items.map(function (v) {
               var owner = v.owner || {};
-              return "\n        <a class=\"grid-card\" href=\"#/watch/".concat(encodeURIComponent(v.id), "\">\n          <div class=\"grid-thumb\">\n            <video preload=\"metadata\" muted playsinline src=\"").concat(esc(v.src), "#t=0.1\"></video>\n            <div class=\"grid-play\"><svg viewBox=\"0 0 24 24\"><path d=\"M8 5l11 7-11 7z\"/></svg></div>\n          </div>\n          <div class=\"grid-meta\">\n            <div class=\"grid-title\">").concat(esc(v.title || 'Untitled'), "</div>\n            <div class=\"grid-sub\">@").concat(esc(owner.username || ''), " \xB7 ").concat(fmtNum(v.views), " views</div>\n          </div>\n        </a>");
+              return "\n        <a class=\"grid-card\" href=\"#/watch/".concat(encodeURIComponent(v.id), "\">\n          <div class=\"grid-thumb\">\n            <video preload=\"metadata\" muted playsinline src=\"").concat(esc(v.src), "#t=0.1\" onerror=\"this.style.display='none'\"></video>\n            <div class=\"grid-play\"><svg viewBox=\"0 0 24 24\"><path d=\"M8 5l11 7-11 7z\"/></svg></div>\n          </div>\n          <div class=\"grid-meta\">\n            <div class=\"grid-title\">").concat(esc(v.title || 'Untitled'), "</div>\n            <div class=\"grid-sub\">@").concat(esc(owner.username || ''), " \xB7 ").concat(fmtNum(v.views), " views</div>\n          </div>\n        </a>");
             }).join('');
             _context7.n = 5;
             break;
@@ -845,7 +871,7 @@ function _arrayLikeToArray(r, a) { (null == a || a > r.length) && (a = r.length)
             } else {
               grid.innerHTML = videos.items.map(function (v) {
                 var owner = v.owner || {};
-                return "<a class=\"grid-card\" href=\"#/watch/".concat(encodeURIComponent(v.id), "\">\n            <div class=\"grid-thumb\"><video preload=\"metadata\" muted playsinline src=\"").concat(esc(v.src), "#t=0.1\"></video><div class=\"grid-play\"><svg viewBox=\"0 0 24 24\"><path d=\"M8 5l11 7-11 7z\"/></svg></div></div>\n            <div class=\"grid-meta\"><div class=\"grid-title\">").concat(esc(v.title || 'Untitled'), "</div><div class=\"grid-sub\">").concat(fmtNum(v.views), " views \xB7 ").concat(timeAgo(v.createdAt), "</div></div>\n          </a>");
+                return "<a class=\"grid-card\" href=\"#/watch/".concat(encodeURIComponent(v.id), "\">\n            <div class=\"grid-thumb\"><video preload=\"metadata\" muted playsinline src=\"").concat(esc(v.src), "#t=0.1\" onerror=\"this.style.display='none'\"></video><div class=\"grid-play\"><svg viewBox=\"0 0 24 24\"><path d=\"M8 5l11 7-11 7z\"/></svg></div></div>\n            <div class=\"grid-meta\"><div class=\"grid-title\">").concat(esc(v.title || 'Untitled'), "</div><div class=\"grid-sub\">").concat(fmtNum(v.views), " views \xB7 ").concat(timeAgo(v.createdAt), "</div></div>\n          </a>");
               }).join('');
             }
             fanBtn = $('#fanBtn');
@@ -1051,7 +1077,7 @@ function _arrayLikeToArray(r, a) { (null == a || a > r.length) && (a = r.length)
             return _context17.a(2);
           case 4:
             list.innerHTML = data.items.map(function (v) {
-              return "\n        <div class=\"studio-item\" data-vid=\"".concat(esc(v.id), "\">\n          <a class=\"thumb small\" href=\"#/watch/").concat(encodeURIComponent(v.id), "\"><video preload=\"metadata\" muted playsinline src=\"").concat(esc(v.src), "#t=0.1\"></video></a>\n          <div class=\"studio-meta\">\n            <div class=\"studio-title\"><a href=\"#/watch/").concat(encodeURIComponent(v.id), "\">").concat(esc(v.title), "</a></div>\n            <div class=\"muted small\">").concat(fmtNum(v.views), " views <span class=\"dot\"></span> ").concat(fmtNum(v.likes), " likes <span class=\"dot\"></span> ").concat(fmtNum(v.commentCount), " comments <span class=\"dot\"></span> ").concat(timeAgo(v.createdAt), "</div>\n          </div>\n          <div class=\"studio-actions\">\n            <a class=\"btn sm\" href=\"#/studio/").concat(encodeURIComponent(v.id), "\">Edit</a>\n            <button class=\"btn sm danger\" data-del=\"").concat(esc(v.id), "\">Delete</button>\n          </div>\n        </div>");
+              return "\n        <div class=\"studio-item\" data-vid=\"".concat(esc(v.id), "\">\n          <a class=\"thumb small\" href=\"#/watch/").concat(encodeURIComponent(v.id), "\"><video preload=\"metadata\" muted playsinline src=\"").concat(esc(v.src), "#t=0.1\" onerror=\"this.style.display='none'\"></video></a>\n          <div class=\"studio-meta\">\n            <div class=\"studio-title\"><a href=\"#/watch/").concat(encodeURIComponent(v.id), "\">").concat(esc(v.title), "</a></div>\n            <div class=\"muted small\">").concat(fmtNum(v.views), " views <span class=\"dot\"></span> ").concat(fmtNum(v.likes), " likes <span class=\"dot\"></span> ").concat(fmtNum(v.commentCount), " comments <span class=\"dot\"></span> ").concat(timeAgo(v.createdAt), "</div>\n          </div>\n          <div class=\"studio-actions\">\n            <a class=\"btn sm\" href=\"#/studio/").concat(encodeURIComponent(v.id), "\">Edit</a>\n            <button class=\"btn sm danger\" data-del=\"").concat(esc(v.id), "\">Delete</button>\n          </div>\n        </div>");
             }).join('');
             list.addEventListener('click', /*#__PURE__*/function () {
               var _ref10 = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee16(e) {
@@ -1202,21 +1228,21 @@ function _arrayLikeToArray(r, a) { (null == a || a > r.length) && (a = r.length)
     return _renderSettings.apply(this, arguments);
   }
   function _renderSettings() {
-    _renderSettings = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee22() {
-      var me;
-      return _regenerator().w(function (_context22) {
-        while (1) switch (_context22.n) {
+    _renderSettings = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee23() {
+      var me, avatarFileInput;
+      return _regenerator().w(function (_context23) {
+        while (1) switch (_context23.n) {
           case 0:
             if (state.me) {
-              _context22.n = 1;
+              _context23.n = 1;
               break;
             }
-            return _context22.a(2, nav('#/login'));
+            return _context23.a(2, nav('#/login'));
           case 1:
             me = state.me;
             searchInput.value = '';
             main.className = 'main';
-            main.innerHTML = "<div class=\"page-pad\"><div class=\"page-head\"><div><h1>Settings</h1><p>Your profile.</p></div></div>\n      <div class=\"panel form-panel\"><form id=\"profileForm\" class=\"stack\">\n        <div class=\"settings-avatar-row\">".concat(avatarHtml(me, 'xl'), "<div class=\"field\" style=\"flex:1\"><span>Avatar emoji</span><input id=\"setAvatar\" type=\"text\" value=\"").concat(esc(me.avatar || '🙂'), "\" maxlength=\"4\" style=\"max-width:120px\"></div></div>\n        <label class=\"field\"><span>Display name</span><input id=\"setName\" type=\"text\" maxlength=\"30\" value=\"").concat(esc(me.name || ''), "\"></label>\n        <label class=\"field\"><span>Username</span><input type=\"text\" value=\"").concat(esc(me.username), "\" disabled><small class=\"muted\">Usernames can\u2019t be changed.</small></label>\n        <label class=\"field\"><span>Bio</span><textarea id=\"setBio\" rows=\"4\" maxlength=\"200\" placeholder=\"About you\">").concat(esc(me.bio || ''), "</textarea></label>\n        <div class=\"form-actions\"><button class=\"btn primary\" type=\"submit\">Save</button><button class=\"btn danger\" type=\"button\" id=\"logoutBtn\">Log out</button></div>\n        <div class=\"muted small\" id=\"settingsStatus\"></div>\n      </form></div></div>");
+            main.innerHTML = "<div class=\"page-pad\"><div class=\"page-head\"><div><h1>Settings</h1><p>Your profile.</p></div></div>\n      <div class=\"panel form-panel\"><form id=\"profileForm\" class=\"stack\">\n        <div class=\"settings-avatar-row\">".concat(avatarHtml(me, 'xl'), "<div class=\"field\" style=\"flex:1\"><span>Avatar emoji</span><input id=\"setAvatar\" type=\"text\" value=\"").concat(esc(me.avatar || '🙂'), "\" maxlength=\"4\" style=\"max-width:120px\"></div><div class=\"field\" style=\"flex:1\"><span>Avatar image</span><input id=\"setAvatarFile\" type=\"file\" accept=\"image/png,image/jpeg,image/webp,image/gif\"></div></div>\n        <label class=\"field\"><span>Display name</span><input id=\"setName\" type=\"text\" maxlength=\"30\" value=\"").concat(esc(me.name || ''), "\"></label>\n        <label class=\"field\"><span>Username</span><input type=\"text\" value=\"").concat(esc(me.username), "\" disabled><small class=\"muted\">Usernames can\u2019t be changed.</small></label>\n        <label class=\"field\"><span>Bio</span><textarea id=\"setBio\" rows=\"4\" maxlength=\"200\" placeholder=\"About you\">").concat(esc(me.bio || ''), "</textarea></label>\n        <div class=\"form-actions\"><button class=\"btn primary\" type=\"submit\">Save</button><button class=\"btn danger\" type=\"button\" id=\"logoutBtn\">Log out</button></div>\n        <div class=\"muted small\" id=\"settingsStatus\"></div>\n      </form></div></div>");
             $('#profileForm').addEventListener('submit', /*#__PURE__*/function () {
               var _ref12 = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee20(e) {
                 var btn, r, _t20;
@@ -1263,11 +1289,63 @@ function _arrayLikeToArray(r, a) { (null == a || a > r.length) && (a = r.length)
                 return _ref12.apply(this, arguments);
               };
             }());
-            $('#logoutBtn').addEventListener('click', /*#__PURE__*/_asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee21() {
-              return _regenerator().w(function (_context21) {
-                while (1) switch (_context21.n) {
+            avatarFileInput = $('#setAvatarFile');
+            if (avatarFileInput) avatarFileInput.addEventListener('change', /*#__PURE__*/function () {
+              var _ref13 = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee21(e) {
+                var file, r, _t21;
+                return _regenerator().w(function (_context21) {
+                  while (1) switch (_context21.p = _context21.n) {
+                    case 0:
+                      file = e.target.files && e.target.files[0];
+                      if (file) {
+                        _context21.n = 1;
+                        break;
+                      }
+                      return _context21.a(2);
+                    case 1:
+                      $('#settingsStatus').textContent = 'Uploading avatar...';
+                      _context21.p = 2;
+                      _context21.n = 3;
+                      return api('/api/profile/avatar', {
+                        method: 'POST',
+                        headers: {
+                          'Content-Type': file.type || 'application/octet-stream'
+                        },
+                        body: file
+                      });
+                    case 3:
+                      r = _context21.v;
+                      state.me = r.user;
+                      renderTopbar();
+                      renderSidebar();
+                      render();
+                      toast('Avatar updated');
+                      $('#settingsStatus').textContent = 'Avatar updated.';
+                      _context21.n = 5;
+                      break;
+                    case 4:
+                      _context21.p = 4;
+                      _t21 = _context21.v;
+                      toast(_t21.message, 'error');
+                      $('#settingsStatus').textContent = _t21.message;
+                    case 5:
+                      _context21.p = 5;
+                      e.target.value = '';
+                      return _context21.f(5);
+                    case 6:
+                      return _context21.a(2);
+                  }
+                }, _callee21, null, [[2, 4, 5, 6]]);
+              }));
+              return function (_x11) {
+                return _ref13.apply(this, arguments);
+              };
+            }());
+            $('#logoutBtn').addEventListener('click', /*#__PURE__*/_asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee22() {
+              return _regenerator().w(function (_context22) {
+                while (1) switch (_context22.n) {
                   case 0:
-                    _context21.n = 1;
+                    _context22.n = 1;
                     return api('/api/logout', {
                       method: 'POST',
                       body: '{}'
@@ -1279,14 +1357,14 @@ function _arrayLikeToArray(r, a) { (null == a || a > r.length) && (a = r.length)
                     nav('#/');
                     toast('Logged out');
                   case 2:
-                    return _context21.a(2);
+                    return _context22.a(2);
                 }
-              }, _callee21);
+              }, _callee22);
             })));
           case 2:
-            return _context22.a(2);
+            return _context23.a(2);
         }
-      }, _callee22);
+      }, _callee23);
     }));
     return _renderSettings.apply(this, arguments);
   }
@@ -1372,115 +1450,115 @@ function _arrayLikeToArray(r, a) { (null == a || a > r.length) && (a = r.length)
     return _render.apply(this, arguments);
   }
   function _render() {
-    _render = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee23() {
-      var r, path, _t21;
-      return _regenerator().w(function (_context23) {
-        while (1) switch (_context23.p = _context23.n) {
+    _render = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee24() {
+      var r, path, _t22;
+      return _regenerator().w(function (_context24) {
+        while (1) switch (_context24.p = _context24.n) {
           case 0:
             renderTopbar();
             renderSidebar();
             r = state.route;
             path = r.path;
             document.title = 'Fanly';
-            _context23.p = 1;
+            _context24.p = 1;
             if (!(path === '/' || path === '')) {
-              _context23.n = 3;
+              _context24.n = 3;
               break;
             }
-            _context23.n = 2;
+            _context24.n = 2;
             return renderFeed('foryou');
           case 2:
-            return _context23.a(2, _context23.v);
+            return _context24.a(2, _context24.v);
           case 3:
             if (!(path === '/following')) {
-              _context23.n = 5;
+              _context24.n = 5;
               break;
             }
-            _context23.n = 4;
+            _context24.n = 4;
             return renderFeed('following');
           case 4:
-            return _context23.a(2, _context23.v);
+            return _context24.a(2, _context24.v);
           case 5:
             if (!(path === '/search')) {
-              _context23.n = 7;
+              _context24.n = 7;
               break;
             }
-            _context23.n = 6;
+            _context24.n = 6;
             return renderSearch();
           case 6:
-            return _context23.a(2, _context23.v);
+            return _context24.a(2, _context24.v);
           case 7:
             if (!path.startsWith('/watch/')) {
-              _context23.n = 9;
+              _context24.n = 9;
               break;
             }
-            _context23.n = 8;
+            _context24.n = 8;
             return renderWatch();
           case 8:
-            return _context23.a(2, _context23.v);
+            return _context24.a(2, _context24.v);
           case 9:
             if (!path.startsWith('/channel/')) {
-              _context23.n = 11;
+              _context24.n = 11;
               break;
             }
-            _context23.n = 10;
+            _context24.n = 10;
             return renderChannel();
           case 10:
-            return _context23.a(2, _context23.v);
+            return _context24.a(2, _context24.v);
           case 11:
             if (!(path === '/upload')) {
-              _context23.n = 13;
+              _context24.n = 13;
               break;
             }
-            _context23.n = 12;
+            _context24.n = 12;
             return renderUpload();
           case 12:
-            return _context23.a(2, _context23.v);
+            return _context24.a(2, _context24.v);
           case 13:
             if (!(path === '/studio')) {
-              _context23.n = 15;
+              _context24.n = 15;
               break;
             }
-            _context23.n = 14;
+            _context24.n = 14;
             return renderStudio();
           case 14:
-            return _context23.a(2, _context23.v);
+            return _context24.a(2, _context24.v);
           case 15:
             if (!path.startsWith('/studio/')) {
-              _context23.n = 17;
+              _context24.n = 17;
               break;
             }
-            _context23.n = 16;
+            _context24.n = 16;
             return renderStudioEdit();
           case 16:
-            return _context23.a(2, _context23.v);
+            return _context24.a(2, _context24.v);
           case 17:
             if (!(path === '/settings')) {
-              _context23.n = 19;
+              _context24.n = 19;
               break;
             }
-            _context23.n = 18;
+            _context24.n = 18;
             return renderSettings();
           case 18:
-            return _context23.a(2, _context23.v);
+            return _context24.a(2, _context24.v);
           case 19:
             if (!(path === '/login')) {
-              _context23.n = 20;
+              _context24.n = 20;
               break;
             }
-            return _context23.a(2, renderLogin());
+            return _context24.a(2, renderLogin());
           case 20:
-            return _context23.a(2, renderNotFound());
+            return _context24.a(2, renderNotFound());
           case 21:
-            _context23.p = 21;
-            _t21 = _context23.v;
-            console.error(_t21);
+            _context24.p = 21;
+            _t22 = _context24.v;
+            console.error(_t22);
             main.className = 'main';
-            main.innerHTML = "<div class=\"page-pad\"><div class=\"empty\"><h2>Something went wrong</h2><p>".concat(esc(_t21.message), "</p></div></div>");
+            main.innerHTML = "<div class=\"page-pad\"><div class=\"empty\"><h2>Something went wrong</h2><p>".concat(esc(_t22.message), "</p></div></div>");
           case 22:
-            return _context23.a(2);
+            return _context24.a(2);
         }
-      }, _callee23, null, [[1, 21]]);
+      }, _callee24, null, [[1, 21]]);
     }));
     return _render.apply(this, arguments);
   }
@@ -1488,29 +1566,29 @@ function _arrayLikeToArray(r, a) { (null == a || a > r.length) && (a = r.length)
     return _boot.apply(this, arguments);
   }
   function _boot() {
-    _boot = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee24() {
-      var d, _t22;
-      return _regenerator().w(function (_context24) {
-        while (1) switch (_context24.p = _context24.n) {
+    _boot = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee25() {
+      var d, _t23;
+      return _regenerator().w(function (_context25) {
+        while (1) switch (_context25.p = _context25.n) {
           case 0:
-            _context24.p = 0;
-            _context24.n = 1;
+            _context25.p = 0;
+            _context25.n = 1;
             return api('/api/me');
           case 1:
-            d = _context24.v;
+            d = _context25.v;
             state.me = d.user;
-            _context24.n = 3;
+            _context25.n = 3;
             break;
           case 2:
-            _context24.p = 2;
-            _t22 = _context24.v;
+            _context25.p = 2;
+            _t23 = _context25.v;
             state.me = null;
           case 3:
             render();
           case 4:
-            return _context24.a(2);
+            return _context25.a(2);
         }
-      }, _callee24, null, [[0, 2]]);
+      }, _callee25, null, [[0, 2]]);
     }));
     return _boot.apply(this, arguments);
   }
