@@ -593,6 +593,6 @@ async function start() {
   setInterval(pruneSessions, 6 * 3600 * 1000).unref();
   const PORT = Number(process.env.PORT || process.env.SERVER_PORT) || 3000;
   const HOST = process.env.HOST || '0.0.0.0';
-  server.listen(PORT, HOST, () => console.log(`Fanly running on http://${HOST}:${PORT} (${usePg ? 'postgres' : 'local-json'})`));
+  server.listen(PORT, HOST, () => console.log(`Fanly running on http://${HOST}:${PORT} (postgres)`));
 }
 start().catch(e => { console.error('Failed to start:', e); process.exit(1); });
