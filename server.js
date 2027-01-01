@@ -42,6 +42,46 @@ async function initStore() {
   console.log('Storage: Postgres' + (DATABASE_URL.includes('supabase') ? ' (Supabase/pooler)' : '') + ' (ready)');
 }
 
+function parseJson(v) {
+  if (Array.isArray(v)) return v;
+  if (typeof v === 'string') { try { return JSON.parse(v); } catch {} }
+  return [];
+}
+function rowUser(r) {
+  return {
+    username: r.username,
+    salt: r.salt,
+    hash: r.hash,
+    name: r.name,
+    bio: r.bio || '',
+    avatar: r.avatar || '??',
+    avatarFile: r.avatar_file || (String(r.avatar || '').startsWith('/uploads/') ? String(r.avatar).slice('/uploads/'.length) : ''),
+    fanning: parseJson(r.fanning),
+    createdAt: Number(r.created_at) || 0,
+  };
+}
+function rowVideo(r) {
+  return {
+    id: r.id,
+    owner: r.owner,
+    file: r.file,
+    title: r.title,
+    desc: r.desc || '',
+    duration: typeof r.duration === 'number' ? r.duration : (Number(r.duration) || 0),
+    likes: parseJson(r.likes),
+    views: typeof r.views === 'number' ? r.views : (Number(r.views) || 0),
+    createdAt: Number(r.created_at) || 0,
+  };
+}
+function rowComment(r) {
+  return {
+    id: r.id,
+    videoId: r.video_id,
+    owner: r.owner,
+    text: r.text,
+    createdAt: Number(r.created_at) || 0,
+  };
+}
 async function loadDbFromPg() {
   const [u,v,c,sess] = await Promise.all([
     pgPool.query('select * from users'),
