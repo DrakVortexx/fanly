@@ -9,11 +9,38 @@ fs.mkdirSync(PUB, { recursive: true });
 
 const TYPES = { 'video/mp4': '.mp4', 'video/webm': '.webm', 'video/quicktime': '.mov' };
 const AVATAR_TYPES = { 'image/jpeg': '.jpg', 'image/png': '.png', 'image/webp': '.webp', 'image/gif': '.gif' };
-const MAX_VIDEO = 100 * 1024 * 1024;
+const MAX_VIDEO = 50 * 1024 * 1024;
 const MAX_AVATAR = 2 * 1024 * 1024;
 const MAX_BODY = 64 * 1024;
 const SESSION_DAYS = 30;
 const DATABASE_URL = process.env.DATABASE_URL || '';
+const SUPABASE_URL = process.env.SUPABASE_URL || '';
+const SUPABASE_SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SERVICE_KEY || process.env.SUPABASE_KEY || '';
+const SUPABASE_BUCKET = process.env.SUPABASE_STORAGE_BUCKET || process.env.SUPABASE_BUCKET || 'fanly';
+const STORAGE_ENABLED = !!(SUPABASE_URL && SUPABASE_SERVICE_ROLE_KEY);
+
+function storagePublicUrl(objectPath) {
+  const base = SUPABASE_URL.replace(/\/$/, '');
+  return base + '/storage/v1/object/public/' + encodeURIComponent(SUPABASE_BUCKET) + '/' + String(objectPath).split('/').map(encodeURIComponent).join('/');
+}
+async function storageUpload(objectPath, bytes, contentType) {
+  const base = SUPABASE_URL.replace(/\/$/, '');
+  const url = base + '/storage/v1/object/' + encodeURIComponent(SUPABASE_BUCKET) + '/' + String(objectPath).split('/').map(encodeURIComponent).join('/');
+  const res = await fetch(url, { method: 'POST', headers: { 'Authorization': 'Bearer ' + SUPABASE_SERVICE_ROLE_KEY, 'apikey': SUPABASE_SERVICE_ROLE_KEY, 'Content-Type': contentType || 'application/octet-stream', 'x-upsert': 'true' }, body: bytes });
+  if (!res.ok) {
+    const text = await res.text().catch(() => '');
+    throw new Error('Storage upload failed (' + res.status + '): ' + text.slice(0, 200));
+  }
+  return storagePublicUrl(objectPath);
+}
+async function storageDelete(objectPath) {
+  if (!STORAGE_ENABLED || !objectPath) return;
+  try {
+    const base = SUPABASE_URL.replace(/\/$/, '');
+    const url = base + '/storage/v1/object/' + encodeURIComponent(SUPABASE_BUCKET) + '/' + String(objectPath).split('/').map(encodeURIComponent).join('/');
+    await fetch(url, { method: 'DELETE', headers: { 'Authorization': 'Bearer ' + SUPABASE_SERVICE_ROLE_KEY, 'apikey': SUPABASE_SERVICE_ROLE_KEY } });
+  } catch {}
+}
 
 function normalizeDb(d) {
   d = d && typeof d === 'object' ? d : {};
@@ -227,7 +254,7 @@ function pubVideo(v, me) {
   const liked = me ? v.likes.includes(me.username) : false;
   const fanned = me ? (me.fanning || []).includes(v.owner) : false;
   return {
-    id: v.id, title: v.title, desc: v.desc || '', src: '/uploads/' + encodeURIComponent(v.file),
+    id: v.id, title: v.title, desc: v.desc || '', src: (v.file && /^https?:\/\//i.test(v.file)) ? v.file : ('/uploads/' + encodeURIComponent(v.file||'')),
     owner: owner ? { username: owner.username, name: owner.name, avatar: owner.avatar || '🙂', fans: db.users.reduce((n,x)=>n+(((x.fanning||[]).includes(owner.username))?1:0),0) } : { username: v.owner, name: v.owner, avatar: '🙂', fans: 0 },
     views: v.views || 0, likes: v.likes.length, liked, fanned, mine: me ? v.owner === me.username : false, duration: v.duration || 0,
     commentCount: db.comments.filter(c => c.videoId === v.id).length, createdAt: v.createdAt || 0
@@ -255,10 +282,18 @@ function serveStatic(req, res, urlPath) {
 
 function serveUpload(req, res, urlPath) {
   const name = safeName(urlPath.slice('/uploads/'.length));
-  const extOk = Object.values(TYPES).some(e => name.endsWith(e));
-  if (!extOk) return err(res, 404, 'Not found');
+  const isVideo = Object.values(TYPES).some(e => name.endsWith(e));
+  const isAvatar = Object.values(AVATAR_TYPES).some(e => name.endsWith(e));
+  if (!isVideo && !isAvatar) return err(res, 404, 'Not found');
   const file = path.join(UP, name);
-  if (!fs.existsSync(file)) return err(res, 404, 'Not found');
+  if (!fs.existsSync(file)) {
+    if (STORAGE_ENABLED) {
+      const loc = SUPABASE_URL.replace(/\/+$/, '') + '/storage/v1/object/public/' + encodeURIComponent(SUPABASE_BUCKET) + '/' + name.split('/').map(encodeURIComponent).join('/');
+      res.writeHead(302, { 'Location': loc, 'Cache-Control': 'public, max-age=300' });
+      return res.end();
+    }
+    return err(res, 404, 'Not found');
+  }
   const st = fs.statSync(file);
   const size = st.size;
   const range = String(req.headers.range || '');
@@ -270,7 +305,7 @@ function serveUpload(req, res, urlPath) {
     if (start >= size || start > end) { res.writeHead(416, { 'Content-Range': `bytes */${size}` }); return res.end(); }
     status = 206;
   }
-  const type = Object.keys(TYPES).find(t => name.endsWith(TYPES[t])) || 'application/octet-stream';
+  const type = Object.keys(TYPES).find(t => name.endsWith(TYPES[t])) || Object.keys(AVATAR_TYPES).find(t => name.endsWith(AVATAR_TYPES[t])) || 'application/octet-stream';
   const headers = { 'Content-Type': type, 'Accept-Ranges': 'bytes', 'Content-Length': end - start + 1, 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'public, max-age=31536000, immutable' };
   if (status === 206) headers['Content-Range'] = `bytes ${start}-${end}/${size}`;
   res.writeHead(status, headers);
@@ -436,19 +471,32 @@ async function handleApi(req, res, url) {
     if (!ext) return err(res, 400, 'Use a JPG, PNG, WEBP, or GIF image');
     const id = uid(10);
     const file = 'avatar-' + me.username + '-' + id + ext;
-    const dest = path.join(UP, file);
-    const tmp = dest + '.tmp-' + id;
-    const ws = fs.createWriteStream(tmp, { flags: 'wx' });
-    let bytes = 0; let tooBig = false;
-    req.on('data', chunk => { bytes += chunk.length; if (bytes > MAX_AVATAR && !tooBig) { tooBig = true; ws.destroy(); req.destroy(); } });
-    try {
-      await new Promise((ok, bad) => { req.on('error', bad); ws.on('error', bad); ws.on('finish', ok); req.pipe(ws); });
-    } catch (e) { try { fs.unlinkSync(tmp); } catch {} if (tooBig) return err(res, 413, 'Avatar too large (max 2 MB)'); throw e; }
-    if (tooBig) { try { fs.unlinkSync(tmp); } catch {} return err(res, 413, 'Avatar too large (max 2 MB)'); }
-    fs.renameSync(tmp, dest);
+    let avatarUrl = '/uploads/' + file;
+    if (STORAGE_ENABLED) {
+      const chunks = []; let bytes = 0; let tooBig = false;
+      await new Promise((resolve, reject) => {
+        req.on('data', chunk => { bytes += chunk.length; if (bytes > MAX_AVATAR) { tooBig = true; req.destroy(); return reject(Object.assign(new Error('Avatar too large (max 2 MB)'), { status: 413 })); } chunks.push(chunk); });
+        req.on('end', resolve); req.on('error', reject);
+      });
+      if (tooBig) return err(res, 413, 'Avatar too large (max 2 MB)');
+      const buf = Buffer.concat(chunks);
+      avatarUrl = await storageUpload('avatars/' + file, buf, ct);
+    } else {
+      const dest = path.join(UP, file);
+      const tmp = dest + '.tmp-' + id;
+      const ws = fs.createWriteStream(tmp, { flags: 'wx' });
+      let bytes = 0; let tooBig = false;
+      req.on('data', chunk => { bytes += chunk.length; if (bytes > MAX_AVATAR && !tooBig) { tooBig = true; ws.destroy(); req.destroy(); } });
+      try {
+        await new Promise((ok, bad) => { req.on('error', bad); ws.on('error', bad); ws.on('finish', ok); req.pipe(ws); });
+      } catch (e) { try { fs.unlinkSync(tmp); } catch {} if (tooBig) return err(res, 413, 'Avatar too large (max 2 MB)'); throw e; }
+      if (tooBig) { try { fs.unlinkSync(tmp); } catch {} return err(res, 413, 'Avatar too large (max 2 MB)'); }
+      fs.renameSync(tmp, dest);
+    }
     const old = String(me.avatar || '');
     if (old.startsWith('/uploads/')) { const oldName = safeName(old.slice('/uploads/'.length)); const oldPath = path.join(UP, oldName); if (oldName.startsWith('avatar-') && fs.existsSync(oldPath)) { try { fs.unlinkSync(oldPath); } catch {} } }
-    me.avatar = '/uploads/' + file;
+    if (/^https?:\/\//i.test(old) && STORAGE_ENABLED && old.includes('/storage/v1/object/public/')) { /* leave remote cleanup manual for now */ }
+    me.avatar = avatarUrl;
     save();
     return json(res, 200, { user: pubUser(me) });
   }
@@ -472,13 +520,18 @@ async function handleApi(req, res, url) {
     if (!ext) return err(res, 400, 'Use an MP4, WebM, or MOV video file');
     const title = clean(url.searchParams.get('title'), 100) || 'Untitled';
     const desc = cleanMultiline(url.searchParams.get('desc'), 1000);
-    const duration = Math.max(0, Math.min(180, Number(url.searchParams.get('duration') || 0) || 0));
+    const duration = Math.max(0, Math.min(60, Number(url.searchParams.get('duration') || 0) || 0));
     const bytes = await readBody(req, MAX_VIDEO);
     if (!bytes.length) return err(res, 400, 'Empty file');
     const id = uid(10);
     const file = id + ext;
-    fs.writeFileSync(path.join(UP, file), bytes);
-    const video = { id, owner: me.username, file, title, desc, duration, likes: [], views: 0, createdAt: now() };
+    let storedFile = file;
+    if (STORAGE_ENABLED) {
+      storedFile = await storageUpload('videos/' + file, bytes, ct);
+    } else {
+      fs.writeFileSync(path.join(UP, file), bytes);
+    }
+    const video = { id, owner: me.username, file: storedFile, title, desc, duration, likes: [], views: 0, createdAt: now() };
     db.videos.push(video);
     save();
     return json(res, 201, { video: pubVideo(video, me) });

@@ -55,7 +55,7 @@ if (typeof window.IntersectionObserver === 'undefined') { window.IntersectionObs
   function avatarHtml(user, cls=''){
     const name = esc((user && user.name) || (user && user.username) || '?');
     const av = user && user.avatar ? String(user.avatar) : '??';
-    if (av.startsWith('/uploads/')) {
+    if (av.startsWith('/uploads/') || /^https?:\/\//i.test(av)) {
       return `<div class="avatar ${cls}" title="${name}" aria-label="${name}"><img src="${esc(av)}" alt="${name}"></div>`;
     }
     const a = esc(av || '??');
@@ -489,7 +489,7 @@ if (typeof window.IntersectionObserver === 'undefined') { window.IntersectionObs
             <label class="field">
               <span>Video file</span>
               <input type="file" id="videoFile" accept="video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov" required>
-              <small class="muted">MP4, WebM, or MOV. Max 100 MB. Keep it short (under 60s recommended).</small>
+              <small class="muted">MP4, WebM, or MOV. Max 50 MB. Under 60 seconds.</small>
             </label>
             <label class="field"><span>Title</span><input type="text" id="videoTitle" maxlength="100" placeholder="Title" required></label>
             <label class="field"><span>Caption</span><textarea id="videoDesc" rows="4" maxlength="1000" placeholder="Caption (optional)"></textarea></label>
