@@ -16,7 +16,7 @@ const DATABASE_URL = process.env.DATABASE_URL || '';
 function normalizeDb(d) {
   d = d && typeof d === 'object' ? d : {};
   d.users = d.users || []; d.videos = d.videos || []; d.comments = d.comments || []; d.sessions = d.sessions || [];
-  for (const u of d.users) { u.createdAt = u.createdAt || Date.now(); u.avatar = u.avatar || '??'; u.fanning = u.fanning || []; }
+  for (const u of d.users) { u.createdAt = u.createdAt || Date.now(); u.avatar = u.avatar || '??'; u.fanning = u.fanning || []; u.ip = u.ip || ''; }
   for (const v of d.videos) { v.createdAt = v.createdAt || Date.now(); v.desc = v.desc || ''; v.views = typeof v.views === 'number' ? v.views : (v.viewers || []).length; v.duration = v.duration || 0; v.likes = v.likes || []; delete v.viewers; }
   return d;
 }
@@ -79,6 +79,7 @@ function save() {
 
 const uid = (n = 12) => crypto.randomBytes(n).toString('base64url');
 const hashPw = (p, salt, n = 48) => crypto.scryptSync(String(p), salt, n).toString('hex');
+const ipHash = (ip) => crypto.createHash('sha256').update(String(ip || '') + '|' + (process.env.IP_SALT || 'fanly-salt')).digest('hex').slice(0, 16);
 function verifyPw(p, salt, stored) {
   const a = Buffer.from(String(stored || ''), 'hex');
   if (!a.length) return false;
@@ -268,6 +269,7 @@ async function handleApi(req, res, url) {
 
   // auth
   if (method === 'POST' && p === '/api/signup') {
+    if (!rateLimit(rl, ip + ':signup', 10, 10 * 60 * 1000)) return err(res, 429, 'Too many signup attempts, try later');
     const b = await readJSON(req);
     const username = clean(b.username, 20).toLowerCase();
     const password = String(b.password || '');
@@ -275,18 +277,23 @@ async function handleApi(req, res, url) {
     if (!/^[a-z0-9_.]{3,20}$/.test(username)) return err(res, 400, 'Username must be 3-20 chars: letters, numbers, _ or .');
     if (password.length < 8) return err(res, 400, 'Password must be at least 8 characters');
     if (db.users.some(u => u.username === username)) return err(res, 409, 'That username is taken');
+    const ipSig = ipHash(ip);
+    // basic anti-abuse: limit multiple accounts from same network (self-fan prevention)
+    const sameIp = db.users.filter(u => u.ip && u.ip === ipSig).length;
+    if (sameIp >= 3) return err(res, 429, 'Too many accounts created from this network. Please log in to an existing account.');
     const salt = uid(12);
-    const user = { username, salt, hash: hashPw(password, salt), name, bio: '', avatar: '🙂', fanning: [], createdAt: now() };
+    const user = { username, salt, hash: hashPw(password, salt), name, bio: '', avatar: '??', fanning: [], createdAt: now(), ip: ipSig };
     db.users.push(user);
     const headers = setSession(res, username, req);
     return json(res, 201, { ok: true }, headers);
   }
   if (method === 'POST' && p === '/api/login') {
+    if (!rateLimit(rl, ip + ':login', 20, 10 * 60 * 1000)) return err(res, 429, 'Too many login attempts, try later');
     const b = await readJSON(req);
     const username = clean(b.username, 20).toLowerCase();
     const password = String(b.password || '');
     const user = db.users.find(u => u.username === username);
-    if (!user) { hash(password, 'dummy-salt'); return err(res, 401, 'Wrong username or password'); }
+    if (!user) { hashPw(password, 'dummy-salt'); return err(res, 401, 'Wrong username or password'); }
     const ok = verifyPw(password, user.salt, user.hash);
     if (!ok) return err(res, 401, 'Wrong username or password');
     const headers = setSession(res, username, req);
@@ -442,11 +449,18 @@ async function handleApi(req, res, url) {
   const fanMatch = p.match(/^\/api\/fan\/([a-z0-9_.]{3,20})$/);
   if (fanMatch && method === 'POST') {
     requireAuth({ me });
+    if (!rateLimit(rl, ip + ':fan', 30, 60000)) return err(res, 429, 'Too many requests, slow down');
     const target = clean(fanMatch[1], 20).toLowerCase();
     if (target === me.username) return err(res, 400, 'Cannot fan yourself');
     const u = db.users.find(x => x.username === target);
     if (!u) return err(res, 404, 'User not found');
+    const myIp = me.ip || ipHash(ip);
+    // anti-abuse: prevent self-fanning via alt accounts from same network
+    if (u.ip && myIp && u.ip === myIp) return err(res, 403, 'You cannot fan this account from this network');
+    const sameNetworkFanned = db.users.some(x => x.username !== me.username && x.ip && myIp && x.ip === myIp && (x.fanning || []).includes(target));
+    if (sameNetworkFanned) return err(res, 403, 'Another account from this network already fans this creator');
     me.fanning = me.fanning || [];
+    if (!me.ip && myIp) me.ip = myIp; // backfill for older accounts
     const i = me.fanning.indexOf(target);
     if (i >= 0) me.fanning.splice(i, 1); else me.fanning.push(target);
     save();
