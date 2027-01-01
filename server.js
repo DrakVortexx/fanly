@@ -1,6 +1,6 @@
 'use strict';
 // Fanly - short video server. Run: node server.js
-// Storage: Postgres/Supabase when DATABASE_URL is set, else local data.json.
+// Storage: Postgres/Supabase (DATABASE_URL required). Videos/avatars stored on disk in uploads/.
 const http = require('http'), fs = require('fs'), path = require('path'), crypto = require('crypto');
 
 const ROOT = __dirname, DB = path.join(ROOT, 'data.json'), UP = path.join(ROOT, 'uploads'), PUB = path.join(ROOT, 'public');
@@ -8,7 +8,9 @@ fs.mkdirSync(UP, { recursive: true });
 fs.mkdirSync(PUB, { recursive: true });
 
 const TYPES = { 'video/mp4': '.mp4', 'video/webm': '.webm', 'video/quicktime': '.mov' };
+const AVATAR_TYPES = { 'image/jpeg': '.jpg', 'image/png': '.png', 'image/webp': '.webp', 'image/gif': '.gif' };
 const MAX_VIDEO = 100 * 1024 * 1024;
+const MAX_AVATAR = 2 * 1024 * 1024;
 const MAX_BODY = 64 * 1024;
 const SESSION_DAYS = 30;
 const DATABASE_URL = process.env.DATABASE_URL || '';
@@ -25,56 +27,132 @@ function loadJson() {
   catch { return normalizeDb(null); }
 }
 
-let db = loadJson();
-let saving = false, saveQueued = false;
+let db = normalizeDb(null);
 let pgPool = null;
-const usePg = !!DATABASE_URL;
 
 async function initStore() {
-  if (!usePg) { console.log('Storage: local data.json (set DATABASE_URL for Postgres/Supabase)'); return; }
+  if (!DATABASE_URL) {
+    throw new Error('DATABASE_URL is required. Set your Supabase Postgres pooler connection string in DATABASE_URL.');
+  }
   const { Pool } = require('pg');
   const ssl = process.env.DATABASE_SSL === 'false' ? false : { rejectUnauthorized: false };
-  pgPool = new Pool({ connectionString: DATABASE_URL, ssl });
-  await pgPool.query('create table if not exists fanly_state (id int primary key, data jsonb not null, updated_at timestamptz not null default now())');
-  const { rows } = await pgPool.query('select data from fanly_state where id=1');
-  if (rows[0] && rows[0].data) {
-    db = normalizeDb(rows[0].data);
-    console.log('Storage: Postgres' + (DATABASE_URL.includes('supabase') ? ' (Supabase)' : '') + ' (loaded)');
-  } else {
-    const local = loadJson();
-    db = normalizeDb(local);
-    await pgPool.query(
-      "insert into fanly_state (id, data, updated_at) values (1, ::jsonb, now()) on conflict (id) do update set data=excluded.data, updated_at=now()",
-      [JSON.stringify(db)]
-    );
-    console.log('Storage: Postgres' + (DATABASE_URL.includes('supabase') ? ' (Supabase)' : '') + ' (initialized' + ((local.users.length || local.videos.length) ? ' from local data.json' : '') + ')');
+  pgPool = new Pool({ connectionString: DATABASE_URL, ssl, max: Number(process.env.PG_POOL_MAX || 10) });
+  await pgPool.query('select 1');
+
+  await pgPool.query(create table if not exists users (
+    username text primary key, salt text not null, hash text not null, name text not null,
+    bio text not null default '', avatar text not null default '??', avatar_file text not null default '',
+    fanning jsonb not null default '[]'::jsonb, created_at bigint not null
+  ));
+  await pgPool.query(create table if not exists sessions (id text primary key, username text not null references users(username) on delete cascade, at bigint not null));
+  await pgPool.query(create table if not exists videos (
+    id text primary key, owner text not null references users(username) on delete cascade, file text not null,
+    title text not null, "desc" text not null default '', duration real not null default 0,
+    likes jsonb not null default '[]'::jsonb, views integer not null default 0, created_at bigint not null
+  ));
+  await pgPool.query(create table if not exists comments (
+    id text primary key, video_id text not null references videos(id) on delete cascade,
+    owner text not null references users(username) on delete cascade, text text not null, created_at bigint not null
+  ));
+  await pgPool.query(alter table users add column if not exists avatar_file text not null default '');
+
+  const { rows } = await pgPool.query('select count(*)::int as n from users');
+  const local = fs.existsSync(DB) ? loadJson() : normalizeDb(null);
+  if (rows[0].n === 0 && (local.users.length || local.videos.length)) {
+    await importJsonToPg(local);
+    console.log('Imported local data.json into Postgres.');
   }
+  db = await loadDbFromPg();
+  console.log('Storage: Postgres' + (DATABASE_URL.includes('supabase') ? ' (Supabase/pooler)' : '') + ' (ready)');
 }
 
-function saveJson() {
-  if (saving) { saveQueued = true; return; }
-  saving = true;
-  try { fs.writeFileSync(DB + '.tmp', JSON.stringify(db)); fs.renameSync(DB + '.tmp', DB); }
-  catch (e) { console.error('save failed', e); }
-  saving = false;
-  if (saveQueued) { saveQueued = false; saveJson(); }
-}
-
-let pgSaving = false, pgSaveQueued = false;
-async function savePg() {
-  if (!pgPool) return;
-  if (pgSaving) { pgSaveQueued = true; return; }
-  pgSaving = true;
+async function importJsonToPg(d) {
+  const client = await pgPool.connect();
   try {
-    await pgPool.query('update fanly_state set data=::jsonb, updated_at=now() where id=1', [JSON.stringify(db)]);
-  } catch (e) { console.error('db save failed', e.message); }
-  pgSaving = false;
-  if (pgSaveQueued) { pgSaveQueued = false; savePg(); }
+    await client.query('begin');
+    for (const u of d.users) {
+      const avatar = u.avatar || '??';
+      const avatarFile = avatar.startsWith('/uploads/') ? avatar.slice('/uploads/'.length) : '';
+      await client.query(insert into users(username,salt,hash,name,bio,avatar,avatar_file,fanning,created_at)
+        values(,,,,,,,,) on conflict(username) do nothing,
+        [u.username,u.salt,u.hash,u.name||u.username,u.bio||'',avatar,avatarFile,JSON.stringify(u.fanning||[]),u.createdAt||Date.now()]);
+    }
+    for (const s of (d.sessions||[])) {
+      await client.query(insert into sessions(id,username,at) values(,,) on conflict(id) do nothing, [s.id,s.username,s.at||Date.now()]);
+    }
+    for (const v of d.videos) {
+      await client.query(insert into videos(id,owner,file,title,"desc",duration,likes,views,created_at)
+        values(,,,,,,,,) on conflict(id) do nothing,
+        [v.id,v.owner,v.file,v.title||'Untitled',v.desc||'',v.duration||0,JSON.stringify(v.likes||[]),v.views||0,v.createdAt||Date.now()]);
+    }
+    for (const c of (d.comments||[])) {
+      await client.query(insert into comments(id,video_id,owner,text,created_at) values(,,,,) on conflict(id) do nothing,
+        [c.id,c.videoId,c.owner,c.text,c.createdAt||Date.now()]);
+    }
+    await client.query('commit');
+  } catch (e) { await client.query('rollback'); throw e; }
+  finally { client.release(); }
 }
 
+function rowUser(r){ return r && { username:r.username,salt:r.salt,hash:r.hash,name:r.name,bio:r.bio||'',avatar:r.avatar||'??',avatarFile:r.avatar_file||'',fanning:r.fanning||[],createdAt:Number(r.created_at) }; }
+function rowVideo(r){ return r && { id:r.id,owner:r.owner,file:r.file,title:r.title,desc:r.desc||'',duration:Number(r.duration||0),likes:r.likes||[],views:Number(r.views||0),createdAt:Number(r.created_at) }; }
+function rowComment(r){ return r && { id:r.id,videoId:r.video_id,owner:r.owner,text:r.text,createdAt:Number(r.created_at) }; }
+
+async function loadDbFromPg() {
+  const [u,v,c,sess] = await Promise.all([
+    pgPool.query('select * from users'),
+    pgPool.query('select * from videos'),
+    pgPool.query('select * from comments'),
+    pgPool.query('select * from sessions'),
+  ]);
+  return normalizeDb({
+    users: u.rows.map(rowUser),
+    videos: v.rows.map(rowVideo),
+    comments: c.rows.map(rowComment),
+    sessions: sess.rows.map(r=>({id:r.id,username:r.username,at:Number(r.at)})),
+  });
+}
+
+let saveTimer = null;
+let saving = false;
+async function flushSave() {
+  if (!pgPool) return;
+  if (saving) { saveTimer = setTimeout(flushSave, 50); return; }
+  saving = true;
+  try {
+    const snapshot = JSON.parse(JSON.stringify(db));
+    const client = await pgPool.connect();
+    try {
+      await client.query('begin');
+      await client.query('delete from comments');
+      await client.query('delete from videos');
+      await client.query('delete from sessions');
+      await client.query('delete from users');
+      for (const u of snapshot.users) {
+        const avatarFile = (u.avatar||'').startsWith('/uploads/') ? (u.avatar||'').slice('/uploads/'.length) : (u.avatarFile||'');
+        await client.query(insert into users(username,salt,hash,name,bio,avatar,avatar_file,fanning,created_at) values(,,,,,,,,),
+          [u.username,u.salt,u.hash,u.name||u.username,u.bio||'',u.avatar||'??',avatarFile,JSON.stringify(u.fanning||[]),u.createdAt||Date.now()]);
+      }
+      for (const sess of snapshot.sessions||[]) {
+        await client.query(insert into sessions(id,username,at) values(,,) on conflict(id) do nothing, [sess.id,sess.username,sess.at||Date.now()]);
+      }
+      for (const vid of snapshot.videos) {
+        await client.query(insert into videos(id,owner,file,title,"desc",duration,likes,views,created_at) values(,,,,,,,,),
+          [vid.id,vid.owner,vid.file,vid.title||'Untitled',vid.desc||'',vid.duration||0,JSON.stringify(vid.likes||[]),vid.views||0,vid.createdAt||Date.now()]);
+      }
+      for (const c of snapshot.comments||[]) {
+        await client.query(insert into comments(id,video_id,owner,text,created_at) values(,,,,),
+          [c.id,c.videoId,c.owner,c.text,c.createdAt||Date.now()]);
+      }
+      await client.query('commit');
+    } catch (e) { await client.query('rollback'); throw e; }
+    finally { client.release(); }
+  } catch (e) { console.error('db save failed', e.message); }
+  finally { saving = false; }
+}
 function save() {
-  if (usePg) { savePg(); return; }
-  saveJson();
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(flushSave, 150);
 }
 
 const uid = (n = 12) => crypto.randomBytes(n).toString('base64url');
@@ -298,7 +376,7 @@ async function handleApi(req, res, url) {
     const headers = sid ? clearSession(res, sid, req) : {};
     return json(res, 200, { ok: true }, headers);
   }
-  if (method === 'GET' && p === '/api/health') return json(res, 200, { ok: true, name: 'Fanly', version: 2, storage: usePg ? 'postgres' : 'json', users: db.users.length, videos: db.videos.length });
+  if (method === 'GET' && p === '/api/health') return json(res, 200, { ok: true, name: 'Fanly', version: 2, storage: 'postgres', users: db.users.length, videos: db.videos.length });
   if (method === 'GET' && p === '/api/me') {
     if (!me) return json(res, 200, { user: null });
     return json(res, 200, { user: pubUser(me) });
@@ -353,10 +431,50 @@ async function handleApi(req, res, url) {
     const b = await readJSON(req);
     me.name = clean(b.name, 30) || me.name;
     me.bio = cleanMultiline(b.bio, 200);
-    const av = String(b.avatar || '').trim();
-    me.avatar = [...av].slice(0, 2).join('') || me.avatar || '🙂';
+    if (typeof b.avatar === 'string' && b.avatar.trim()) {
+      const av = b.avatar.trim();
+      if (av.startsWith('/uploads/')) me.avatar = av;
+      else me.avatar = [...av].slice(0, 2).join('') || me.avatar || '??';
+    }
     save();
     return json(res, 200, { user: pubUser(me) });
+  }
+
+  if (method === 'POST' && p === '/api/profile/avatar') {
+    requireAuth({ me });
+    if (!rateLimit(rl, ip + ':avatar', 20, 10 * 60 * 1000)) return err(res, 429, 'Too many uploads, try later');
+    const ct = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+    const ext = AVATAR_TYPES[ct];
+    if (!ext) return err(res, 400, 'Use a JPG, PNG, WEBP, or GIF image');
+    const id = uid(10);
+    const file = 'avatar-' + me.username + '-' + id + ext;
+    const dest = path.join(UP, file);
+    const tmp = dest + '.tmp-' + id;
+    const ws = fs.createWriteStream(tmp, { flags: 'wx' });
+    let bytes = 0; let tooBig = false;
+    req.on('data', chunk => { bytes += chunk.length; if (bytes > MAX_AVATAR && !tooBig) { tooBig = true; ws.destroy(); req.destroy(); } });
+    try {
+      await new Promise((ok, bad) => { req.on('error', bad); ws.on('error', bad); ws.on('finish', ok); req.pipe(ws); });
+    } catch (e) { try { fs.unlinkSync(tmp); } catch {} if (tooBig) return err(res, 413, 'Avatar too large (max 2 MB)'); throw e; }
+    if (tooBig) { try { fs.unlinkSync(tmp); } catch {} return err(res, 413, 'Avatar too large (max 2 MB)'); }
+    fs.renameSync(tmp, dest);
+    const old = String(me.avatar || '');
+    if (old.startsWith('/uploads/')) { const oldName = safeName(old.slice('/uploads/'.length)); const oldPath = path.join(UP, oldName); if (oldName.startsWith('avatar-') && fs.existsSync(oldPath)) { try { fs.unlinkSync(oldPath); } catch {} } }
+    me.avatar = '/uploads/' + file;
+    save();
+    return json(res, 200, { user: pubUser(me) });
+  }
+
+  if (method === 'GET' && p === '/api/users') {
+    const q = clean(url.searchParams.get('q'), 40).toLowerCase();
+    const page = Math.max(1, Number(url.searchParams.get('page') || 1));
+    const limit = Math.min(24, Math.max(1, Number(url.searchParams.get('limit') || 12)));
+    let list = db.users.slice();
+    if (q) list = list.filter(u => (u.username + ' ' + (u.name||'') + ' ' + (u.bio||'')).toLowerCase().includes(q));
+    list.sort((a,b)=> (db.users.reduce((n,x)=>n+(((x.fanning||[]).includes(b.username))?1:0),0) - db.users.reduce((n,x)=>n+(((x.fanning||[]).includes(a.username))?1:0),0)) || (b.createdAt||0)-(a.createdAt||0));
+    const total = list.length;
+    const items = list.slice((page-1)*limit, page*limit).map(u => pubUser(u));
+    return json(res, 200, { items, total, page, pages: Math.max(1, Math.ceil(total/limit)) });
   }
 
   if (method === 'POST' && p === '/api/videos') {
