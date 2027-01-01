@@ -1,6 +1,7 @@
-﻿'use strict';
-// Fanly - single-file Node.js server (no dependencies). Run: node server.js
-const http = require('http'), fs = require('fs'), path = require('path'), crypto = require('crypto'), { pipeline } = require('stream');
+'use strict';
+// Fanly - short video server. Run: node server.js
+// Storage: Postgres/Supabase when DATABASE_URL is set, else local data.json.
+const http = require('http'), fs = require('fs'), path = require('path'), crypto = require('crypto');
 
 const ROOT = __dirname, DB = path.join(ROOT, 'data.json'), UP = path.join(ROOT, 'uploads'), PUB = path.join(ROOT, 'public');
 fs.mkdirSync(UP, { recursive: true });
@@ -10,26 +11,70 @@ const TYPES = { 'video/mp4': '.mp4', 'video/webm': '.webm', 'video/quicktime': '
 const MAX_VIDEO = 100 * 1024 * 1024;
 const MAX_BODY = 64 * 1024;
 const SESSION_DAYS = 30;
+const DATABASE_URL = process.env.DATABASE_URL || '';
 
-function load() {
-  try {
-    const d = JSON.parse(fs.readFileSync(DB, 'utf8'));
-    d.users = d.users || []; d.videos = d.videos || []; d.comments = d.comments || []; d.sessions = d.sessions || [];
-    // migrate v1
-    for (const u of d.users) { u.createdAt = u.createdAt || Date.now(); u.avatar = u.avatar || '🙂'; }
-    for (const v of d.videos) { v.createdAt = v.createdAt || Date.now(); v.desc = v.desc || ''; v.views = typeof v.views === 'number' ? v.views : (v.viewers || []).length; v.duration = v.duration || 0; delete v.viewers; }
-    return d;
-  } catch { return { users: [], videos: [], comments: [], sessions: [] }; }
+function normalizeDb(d) {
+  d = d && typeof d === 'object' ? d : {};
+  d.users = d.users || []; d.videos = d.videos || []; d.comments = d.comments || []; d.sessions = d.sessions || [];
+  for (const u of d.users) { u.createdAt = u.createdAt || Date.now(); u.avatar = u.avatar || '??'; u.fanning = u.fanning || []; }
+  for (const v of d.videos) { v.createdAt = v.createdAt || Date.now(); v.desc = v.desc || ''; v.views = typeof v.views === 'number' ? v.views : (v.viewers || []).length; v.duration = v.duration || 0; v.likes = v.likes || []; delete v.viewers; }
+  return d;
 }
-let db = load();
+function loadJson() {
+  try { return normalizeDb(JSON.parse(fs.readFileSync(DB, 'utf8'))); }
+  catch { return normalizeDb(null); }
+}
+
+let db = loadJson();
 let saving = false, saveQueued = false;
-function save() {
+let pgPool = null;
+const usePg = !!DATABASE_URL;
+
+async function initStore() {
+  if (!usePg) { console.log('Storage: local data.json (set DATABASE_URL for Postgres/Supabase)'); return; }
+  const { Pool } = require('pg');
+  const ssl = process.env.DATABASE_SSL === 'false' ? false : { rejectUnauthorized: false };
+  pgPool = new Pool({ connectionString: DATABASE_URL, ssl });
+  await pgPool.query('create table if not exists fanly_state (id int primary key, data jsonb not null, updated_at timestamptz not null default now())');
+  const { rows } = await pgPool.query('select data from fanly_state where id=1');
+  if (rows[0] && rows[0].data) {
+    db = normalizeDb(rows[0].data);
+    console.log('Storage: Postgres' + (DATABASE_URL.includes('supabase') ? ' (Supabase)' : '') + ' (loaded)');
+  } else {
+    const local = loadJson();
+    db = normalizeDb(local);
+    await pgPool.query(
+      "insert into fanly_state (id, data, updated_at) values (1, ::jsonb, now()) on conflict (id) do update set data=excluded.data, updated_at=now()",
+      [JSON.stringify(db)]
+    );
+    console.log('Storage: Postgres' + (DATABASE_URL.includes('supabase') ? ' (Supabase)' : '') + ' (initialized' + ((local.users.length || local.videos.length) ? ' from local data.json' : '') + ')');
+  }
+}
+
+function saveJson() {
   if (saving) { saveQueued = true; return; }
   saving = true;
   try { fs.writeFileSync(DB + '.tmp', JSON.stringify(db)); fs.renameSync(DB + '.tmp', DB); }
   catch (e) { console.error('save failed', e); }
   saving = false;
-  if (saveQueued) { saveQueued = false; save(); }
+  if (saveQueued) { saveQueued = false; saveJson(); }
+}
+
+let pgSaving = false, pgSaveQueued = false;
+async function savePg() {
+  if (!pgPool) return;
+  if (pgSaving) { pgSaveQueued = true; return; }
+  pgSaving = true;
+  try {
+    await pgPool.query('update fanly_state set data=::jsonb, updated_at=now() where id=1', [JSON.stringify(db)]);
+  } catch (e) { console.error('db save failed', e.message); }
+  pgSaving = false;
+  if (pgSaveQueued) { pgSaveQueued = false; savePg(); }
+}
+
+function save() {
+  if (usePg) { savePg(); return; }
+  saveJson();
 }
 
 const uid = (n = 12) => crypto.randomBytes(n).toString('base64url');
@@ -251,7 +296,7 @@ async function handleApi(req, res, url) {
     const headers = sid ? clearSession(res, sid, req) : {};
     return json(res, 200, { ok: true }, headers);
   }
-  if (method === 'GET' && p === '/api/health') return json(res, 200, { ok: true, name: 'Fanly', version: 2, users: db.users.length, videos: db.videos.length });
+  if (method === 'GET' && p === '/api/health') return json(res, 200, { ok: true, name: 'Fanly', version: 2, storage: usePg ? 'postgres' : 'json', users: db.users.length, videos: db.videos.length });
   if (method === 'GET' && p === '/api/me') {
     if (!me) return json(res, 200, { user: null });
     return json(res, 200, { user: pubUser(me) });
@@ -433,9 +478,12 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-pruneSessions();
-setInterval(pruneSessions, 6 * 3600 * 1000).unref();
-
-const PORT = Number(process.env.PORT || process.env.SERVER_PORT) || 3000;
-const HOST = process.env.HOST || '0.0.0.0';
-server.listen(PORT, HOST, () => console.log(`Fanly running on http://${HOST}:${PORT}`));
+async function start() {
+  await initStore();
+  pruneSessions();
+  setInterval(pruneSessions, 6 * 3600 * 1000).unref();
+  const PORT = Number(process.env.PORT || process.env.SERVER_PORT) || 3000;
+  const HOST = process.env.HOST || '0.0.0.0';
+  server.listen(PORT, HOST, () => console.log(Fanly running on http://System.Management.Automation.Internal.Host.InternalHost: ()));
+}
+start().catch(e => { console.error('Failed to start:', e); process.exit(1); });
