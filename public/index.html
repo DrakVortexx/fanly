@@ -199,8 +199,12 @@
     clearTimeout(box._t); box._t = setTimeout(() => box.classList.remove('show'), 2400);
   }
   function avatarHtml(user, cls=''){
-    const a = esc((user && user.avatar) || '🙂');
     const name = esc((user && user.name) || (user && user.username) || '?');
+    const av = user && user.avatar ? String(user.avatar) : '??';
+    if (av.startsWith('/uploads/')) {
+      return `<div class="avatar ${cls}" title="${name}" aria-label="${name}"><img src="${esc(av)}" alt="${name}"></div>`;
+    }
+    const a = esc(av || '??');
     return `<div class="avatar ${cls}" title="${name}" aria-label="${name}">${a}</div>`;
   }
 

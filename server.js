@@ -375,7 +375,11 @@ async function handleApi(req, res, url) {
     const limit = Math.min(24, Math.max(1, Number(url.searchParams.get('limit') || 12)));
     let list = db.videos.slice();
     if (owner) list = list.filter(v => v.owner === owner);
-    if (q) list = list.filter(v => (v.title + ' ' + (v.desc || '') + ' ' + v.owner).toLowerCase().includes(q));
+    if (q) list = list.filter(v => {
+      if ((v.title + ' ' + (v.desc || '') + ' ' + v.owner).toLowerCase().includes(q)) return true;
+      const u = db.users.find(x => x.username === v.owner);
+      return u && ((u.username + ' ' + (u.name || '')).toLowerCase().includes(q));
+    });
     if (sort === 'popular') list.sort((a, b) => (b.views || 0) - (a.views || 0) || b.createdAt - a.createdAt);
     else if (sort === 'liked') list.sort((a, b) => b.likes.length - a.likes.length || b.createdAt - a.createdAt);
     else if (sort === 'old') list.sort((a, b) => a.createdAt - b.createdAt);
