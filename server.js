@@ -38,65 +38,9 @@ async function initStore() {
   const ssl = process.env.DATABASE_SSL === 'false' ? false : { rejectUnauthorized: false };
   pgPool = new Pool({ connectionString: DATABASE_URL, ssl, max: Number(process.env.PG_POOL_MAX || 10) });
   await pgPool.query('select 1');
-
-  await pgPool.query(create table if not exists users (
-    username text primary key, salt text not null, hash text not null, name text not null,
-    bio text not null default '', avatar text not null default '??', avatar_file text not null default '',
-    fanning jsonb not null default '[]'::jsonb, created_at bigint not null
-  ));
-  await pgPool.query(create table if not exists sessions (id text primary key, username text not null references users(username) on delete cascade, at bigint not null));
-  await pgPool.query(create table if not exists videos (
-    id text primary key, owner text not null references users(username) on delete cascade, file text not null,
-    title text not null, "desc" text not null default '', duration real not null default 0,
-    likes jsonb not null default '[]'::jsonb, views integer not null default 0, created_at bigint not null
-  ));
-  await pgPool.query(create table if not exists comments (
-    id text primary key, video_id text not null references videos(id) on delete cascade,
-    owner text not null references users(username) on delete cascade, text text not null, created_at bigint not null
-  ));
-  await pgPool.query(alter table users add column if not exists avatar_file text not null default '');
-
-  const { rows } = await pgPool.query('select count(*)::int as n from users');
-  const local = fs.existsSync(DB) ? loadJson() : normalizeDb(null);
-  if (rows[0].n === 0 && (local.users.length || local.videos.length)) {
-    await importJsonToPg(local);
-    console.log('Imported local data.json into Postgres.');
-  }
   db = await loadDbFromPg();
   console.log('Storage: Postgres' + (DATABASE_URL.includes('supabase') ? ' (Supabase/pooler)' : '') + ' (ready)');
 }
-
-async function importJsonToPg(d) {
-  const client = await pgPool.connect();
-  try {
-    await client.query('begin');
-    for (const u of d.users) {
-      const avatar = u.avatar || '??';
-      const avatarFile = avatar.startsWith('/uploads/') ? avatar.slice('/uploads/'.length) : '';
-      await client.query(insert into users(username,salt,hash,name,bio,avatar,avatar_file,fanning,created_at)
-        values(,,,,,,,,) on conflict(username) do nothing,
-        [u.username,u.salt,u.hash,u.name||u.username,u.bio||'',avatar,avatarFile,JSON.stringify(u.fanning||[]),u.createdAt||Date.now()]);
-    }
-    for (const s of (d.sessions||[])) {
-      await client.query(insert into sessions(id,username,at) values(,,) on conflict(id) do nothing, [s.id,s.username,s.at||Date.now()]);
-    }
-    for (const v of d.videos) {
-      await client.query(insert into videos(id,owner,file,title,"desc",duration,likes,views,created_at)
-        values(,,,,,,,,) on conflict(id) do nothing,
-        [v.id,v.owner,v.file,v.title||'Untitled',v.desc||'',v.duration||0,JSON.stringify(v.likes||[]),v.views||0,v.createdAt||Date.now()]);
-    }
-    for (const c of (d.comments||[])) {
-      await client.query(insert into comments(id,video_id,owner,text,created_at) values(,,,,) on conflict(id) do nothing,
-        [c.id,c.videoId,c.owner,c.text,c.createdAt||Date.now()]);
-    }
-    await client.query('commit');
-  } catch (e) { await client.query('rollback'); throw e; }
-  finally { client.release(); }
-}
-
-function rowUser(r){ return r && { username:r.username,salt:r.salt,hash:r.hash,name:r.name,bio:r.bio||'',avatar:r.avatar||'??',avatarFile:r.avatar_file||'',fanning:r.fanning||[],createdAt:Number(r.created_at) }; }
-function rowVideo(r){ return r && { id:r.id,owner:r.owner,file:r.file,title:r.title,desc:r.desc||'',duration:Number(r.duration||0),likes:r.likes||[],views:Number(r.views||0),createdAt:Number(r.created_at) }; }
-function rowComment(r){ return r && { id:r.id,videoId:r.video_id,owner:r.owner,text:r.text,createdAt:Number(r.created_at) }; }
 
 async function loadDbFromPg() {
   const [u,v,c,sess] = await Promise.all([
@@ -130,18 +74,18 @@ async function flushSave() {
       await client.query('delete from users');
       for (const u of snapshot.users) {
         const avatarFile = (u.avatar||'').startsWith('/uploads/') ? (u.avatar||'').slice('/uploads/'.length) : (u.avatarFile||'');
-        await client.query(insert into users(username,salt,hash,name,bio,avatar,avatar_file,fanning,created_at) values(,,,,,,,,),
+        await client.query("insert into users(username,salt,hash,name,bio,avatar,avatar_file,fanning,created_at) values(,,,,,,,,)",
           [u.username,u.salt,u.hash,u.name||u.username,u.bio||'',u.avatar||'??',avatarFile,JSON.stringify(u.fanning||[]),u.createdAt||Date.now()]);
       }
       for (const sess of snapshot.sessions||[]) {
-        await client.query(insert into sessions(id,username,at) values(,,) on conflict(id) do nothing, [sess.id,sess.username,sess.at||Date.now()]);
+        await client.query('insert into sessions(id,username,at) values(,,) on conflict(id) do nothing', [sess.id,sess.username,sess.at||Date.now()]);
       }
       for (const vid of snapshot.videos) {
-        await client.query(insert into videos(id,owner,file,title,"desc",duration,likes,views,created_at) values(,,,,,,,,),
+        await client.query("insert into videos(id,owner,file,title,"desc",duration,likes,views,created_at) values(,,,,,,,,)',
           [vid.id,vid.owner,vid.file,vid.title||'Untitled',vid.desc||'',vid.duration||0,JSON.stringify(vid.likes||[]),vid.views||0,vid.createdAt||Date.now()]);
       }
       for (const c of snapshot.comments||[]) {
-        await client.query(insert into comments(id,video_id,owner,text,created_at) values(,,,,),
+        await client.query("insert into comments(id,video_id,owner,text,created_at) values(,,,,)",
           [c.id,c.videoId,c.owner,c.text,c.createdAt||Date.now()]);
       }
       await client.query('commit');
@@ -151,6 +95,64 @@ async function flushSave() {
   finally { saving = false; }
 }
 function save() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(flushSave, 150);
+}async function loadDbFromPg() {
+  const [u,v,c,sess] = await Promise.all([
+    pgPool.query('select * from users'),
+    pgPool.query('select * from videos'),
+    pgPool.query('select * from comments'),
+    pgPool.query('select * from sessions'),
+  ]);
+  return normalizeDb({
+    users: u.rows.map(rowUser),
+    videos: v.rows.map(rowVideo),
+    comments: c.rows.map(rowComment),
+    sessions: sess.rows.map(r=>({id:r.id,username:r.username,at:Number(r.at)})),
+  });
+}
+
+let saveTimer = null;
+let saving = false;
+async function flushSave() {
+  if (!pgPool) return;
+  if (saving) { saveTimer = setTimeout(flushSave, 50); return; }
+  saving = true;
+  try {
+    const snapshot = JSON.parse(JSON.stringify(db));
+    const client = await pgPool.connect();
+    try {
+      await client.query('begin');
+      await client.query('delete from comments');
+      await client.query('delete from videos');
+      await client.query('delete from sessions');
+      await client.query('delete from users');
+      for (const u of snapshot.users) {
+        const avatarFile = (u.avatar||'').startsWith('/uploads/') ? (u.avatar||'').slice('/uploads/'.length) : (u.avatarFile||'');
+        await client.query("insert into users(username,salt,hash,name,bio,avatar,avatar_file,fanning,created_at) values(,,,,,,,,)",
+          [u.username,u.salt,u.hash,u.name||u.username,u.bio||'',u.avatar||'??',avatarFile,JSON.stringify(u.fanning||[]),u.createdAt||Date.now()]);
+      }
+      for (const sess of snapshot.sessions||[]) {
+        await client.query('insert into sessions(id,username,at) values(,,) on conflict(id) do nothing', [sess.id,sess.username,sess.at||Date.now()]);
+      }
+      for (const vid of snapshot.videos) {
+        await client.query("insert into videos(id,owner,file,title,"desc",duration,likes,views,created_at) values(,,,,,,,,),
+          [vid.id,vid.owner,vid.file,vid.title||'Untitled',vid.desc||'',vid.duration||0,JSON.stringify(vid.likes||[]),vid.views||0,vid.createdAt||Date.now()]);
+      }
+      for (const c of snapshot.comments||[]) {
+        await client.query("insert into comments(id,video_id,owner,text,created_at) values(,,,,)",
+          [c.id,c.videoId,c.owner,c.text,c.createdAt||Date.now()]);
+      }
+      await client.query('commit');
+    } catch (e) { await client.query('rollback'); throw e; }
+    finally { client.release(); }
+  } catch (e) { console.error('db save failed', e.message); }
+  finally { saving = false; }
+}
+function save() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(flushSave, 150);
+}
   clearTimeout(saveTimer);
   saveTimer = setTimeout(flushSave, 150);
 }
