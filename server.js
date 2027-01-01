@@ -436,6 +436,6 @@ const server = http.createServer(async (req, res) => {
 pruneSessions();
 setInterval(pruneSessions, 6 * 3600 * 1000).unref();
 
-const PORT = Number(process.env.PORT) || 3000;
+const PORT = Number(process.env.PORT || process.env.SERVER_PORT) || 3000;
 const HOST = process.env.HOST || '0.0.0.0';
-server.listen(PORT, HOST, () => console.log(`Fanly running on http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${PORT}`));
+server.listen(PORT, HOST, () => console.log(`Fanly running on http://${HOST}:${PORT}`));
